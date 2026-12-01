@@ -1844,7 +1844,8 @@ const getLibrarySnapshot = () => {
   }
   return librarySnapshot;
 };
-ipcMain.handle('library-snapshot:read', (_event, key) => getLibrarySnapshot().read(key));
+// The body comes back as a string: the renderer parses it, never this thread.
+ipcMain.handle('library-snapshot:read', (_event, key) => getLibrarySnapshot().readRaw(key));
 ipcMain.handle('library-snapshot:write', (_event, payload) => getLibrarySnapshot().write(payload));
 ipcMain.handle('library-snapshot:clear', () => getLibrarySnapshot().clear());
 

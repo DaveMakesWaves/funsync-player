@@ -88,15 +88,27 @@ const WALK_CONCURRENCY = 32;
  */
 async function mapLimit(items, limit, task) {
   const results = new Array(items.length);
+  // Same clamp as walkSource: a bad limit (0, NaN, negative) means 1, never
+  // "run nothing" (that returned a holey array without calling `task`).
+  const n = limit === Infinity
+    ? items.length
+    : Math.max(1, Math.floor(Number(limit)) || 1);
   let next = 0;
+  // Once one task rejects, the call has failed: no worker starts another.
+  let failed = false;
   const worker = async () => {
-    while (next < items.length) {
+    while (!failed && next < items.length) {
       const i = next++;
-      results[i] = await Promise.resolve().then(() => task(items[i], i));
+      try {
+        results[i] = await Promise.resolve().then(() => task(items[i], i));
+      } catch (err) {
+        failed = true;
+        throw err;
+      }
     }
   };
   const workers = [];
-  for (let w = 0; w < Math.min(limit, items.length); w++) workers.push(worker());
+  for (let w = 0; w < Math.min(n, items.length); w++) workers.push(worker());
   await Promise.all(workers);
   return results;
 }
@@ -146,26 +158,39 @@ async function walkSource(root, { readdir = fs.promises.readdir, concurrency = W
     }
     return subs;
   };
-  const limit = Math.max(1, concurrency | 0);
-  await new Promise((resolve) => {
+  // Infinity means unbounded (`Infinity | 0` is 0, which would mean serial).
+  const limit = concurrency === Infinity
+    ? Number.MAX_SAFE_INTEGER
+    : Math.max(1, Math.floor(Number(concurrency)) || 1);
+  await new Promise((resolve, reject) => {
     const queue = subdirsOf(root, rootDirents);
     let active = 0;
+    // A throw while handling a listing (a malformed result, a dirent whose
+    // isDirectory() throws) must end the walk as an error, like the
+    // sequential walk did. Without the catch/finally below the chain skipped
+    // the `active--`, and the walk never settled: a scan that hung forever.
+    let failure = null;
     const pump = () => {
-      while (active < limit && queue.length > 0) {
+      while (failure === null && active < limit && queue.length > 0) {
         const dir = queue.pop();
         active++;
         Promise.resolve()
           .then(() => readdir(dir, opts))
           .then(
             (dirents) => {
+              const subs = subdirsOf(dir, dirents);
               listings.set(dir, { dirents });
-              for (const sub of subdirsOf(dir, dirents)) queue.push(sub);
+              for (const sub of subs) queue.push(sub);
             },
             (error) => { listings.set(dir, { error }); },
           )
-          .then(() => { active--; pump(); });
+          .catch((err) => { if (failure === null) failure = err; })
+          .finally(() => { active--; pump(); });
       }
-      if (active === 0 && queue.length === 0) resolve();
+      if (active === 0 && (queue.length === 0 || failure !== null)) {
+        if (failure !== null) reject(failure);
+        else resolve();
+      }
     };
     pump();
   });

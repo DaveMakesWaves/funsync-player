@@ -32,7 +32,7 @@ import {
 } from '../js/multi-axis.js';
 import { extractEmbeddedAxes } from '../js/embedded-multi-axis.js';
 import * as thumbCache from '../js/thumbnail-cache.js';
-import { snapshotKey, buildSnapshotPayload, readSnapshotPayload } from '../js/library-snapshot.js';
+import { snapshotKey, buildSnapshotWrite, readSnapshotPayload } from '../js/library-snapshot.js';
 import { buildNoVideoTile, isScriptPath, scriptItem } from '../js/no-video-tile.js';
 import { isAudioPath, audioDuration } from '../js/video-load-check.js';
 import { looseScripts, allScripts } from '../js/loose-scripts.js';
@@ -554,7 +554,7 @@ export class Library {
 
     // Check if we can skip re-scan (same paths, already have videos)
     const scanKey = scanPaths.sort().join('\0');
-    const canSkip = this._lastScanKey === scanKey && this._videos.length > 0;
+    const canSkip = this._canReuseScan(scanKey);
 
     if (scanPaths.length > 0) {
       this._renderWithHeader();
@@ -604,7 +604,13 @@ export class Library {
     // started (a folder back, a drive plugged in) is not missed. The press
     // was dropped (test day 2026-11-24, B023). A snapshot's revalidation is a
     // scan too, even though the grid stays interactive during it.
-    if (this._scanning || this._revalidation) { this._refreshAgain = true; return; }
+    // `_scanDirectoryActive` covers the snapshot read at the start of a scan,
+    // before either of the other two is set (a press then started a second,
+    // concurrent scan over the painted grid).
+    if (this._scanning || this._revalidation || this._scanDirectoryActive) {
+      this._refreshAgain = true;
+      return;
+    }
     const btn = this._container?.querySelector('.library__refresh-btn');
     if (btn) btn.classList.add('library__refresh-btn--spinning');
     const { showToast } = await import('../js/toast.js');
@@ -898,6 +904,8 @@ export class Library {
     if (btnRefresh) {
       btnRefresh.appendChild(icon(RotateCcw, { width: 16, height: 16 }));
       btnRefresh.addEventListener('click', () => this.refresh());
+      // Rebuilt during a snapshot's revalidation (a hide/show): keep spinning.
+      if (this._revalidation) btnRefresh.classList.add('library__refresh-btn--spinning');
     }
 
     // Shuffle All — play every currently-visible (filtered) video in a
@@ -998,8 +1006,22 @@ export class Library {
     });
   }
 
+  /**
+   * show(): whether the list in memory can be shown as is, without a scan.
+   * A snapshot still on screen with no scan behind it (its revalidation
+   * failed) is not this session's scan: showing the view scans again, as a
+   * failed cold scan always did. While a scan runs, the list stands.
+   */
+  _canReuseScan(scanKey) {
+    const staleSnapshot = this._videosFromSnapshot && !this._revalidation && !this._scanDirectoryActive;
+    return this._lastScanKey === scanKey && this._videos.length > 0 && !staleSnapshot;
+  }
+
   async _scanDirectory(_dirPath, _sourceMap) {
     const _scanT0 = performance.now();
+    // Busy from the first line: the snapshot read below awaits IPC, and
+    // `_scanning` / `_revalidation` are not set until after it.
+    this._scanDirectoryActive = true;
 
     // Cold library (nothing scanned this session): paint the last session's
     // snapshot at once and scan behind it, instead of a loading state for
@@ -1007,10 +1029,33 @@ export class Library {
     // interactive (`_scanning` stays false: the list is complete and
     // coherent, just possibly stale), and the refresh button spins until the
     // scan replaces it.
-    const painted = !this._videos?.some((v) => !v._stream) && await this._paintFromSnapshot();
-    const refreshBtn = painted ? this._container?.querySelector('.library__refresh-btn') : null;
+    //
+    // `revalidation` settles with the scan below. `_paintFromSnapshot` makes
+    // it `_revalidation` in the same step that paints, so no caller can see a
+    // snapshot without a scan to wait for (it then started a duplicate scan).
+    let settleRevalidation = null;
+    const revalidation = new Promise((resolve, reject) => { settleRevalidation = { resolve, reject }; });
+    revalidation.catch(() => {}); // a waiter handles failure; never unhandled
+    let painted = false;
+    try {
+      if (this._videosFromSnapshot) {
+        // Still showing a snapshot whose scan failed: scan behind it again
+        // rather than swap it for a loading state.
+        painted = true;
+        this._revalidation = revalidation;
+      } else {
+        painted = !this._videos?.some((v) => !v._stream) && await this._paintFromSnapshot({ revalidation });
+      }
+    } catch (err) {
+      this._scanDirectoryActive = false;
+      throw err;
+    }
+    // The header is rebuilt on every show(), so the button is looked up when
+    // needed rather than kept: one captured here is detached after a
+    // hide/show. The header render spins the new one while `_revalidation`.
+    const refreshBtn = () => this._container?.querySelector('.library__refresh-btn');
     if (painted) {
-      refreshBtn?.classList.add('library__refresh-btn--spinning');
+      refreshBtn()?.classList.add('library__refresh-btn--spinning');
     } else {
       this._scanning = true;
       this._showLoadingState();
@@ -1023,7 +1068,7 @@ export class Library {
     // restarted the app.
     try {
       const scan = this.ensureScanned({ forceRescan: true });
-      if (painted) this._revalidation = scan;
+      if (painted) scan.then(settleRevalidation.resolve, settleRevalidation.reject);
       await scan;
     } catch (err) {
       console.error('[Library] Scan failed:', err);
@@ -1032,7 +1077,8 @@ export class Library {
     } finally {
       this._scanning = false;
       this._revalidation = null;
-      refreshBtn?.classList.remove('library__refresh-btn--spinning');
+      this._scanDirectoryActive = false;
+      if (painted) refreshBtn()?.classList.remove('library__refresh-btn--spinning');
       record(`library scan (${this._videos?.length || 0} videos)`, performance.now() - _scanT0);
       // A Refresh pressed while this scan ran (B023): one more, after it.
       if (this._refreshAgain) {
@@ -1111,7 +1157,13 @@ export class Library {
     // (the phone) and the missing-source guard (test day 2026-11-24, B023).
     const gen = (this._scanGen = (this._scanGen || 0) + 1);
     const result = await window.funsync.scanDirectory(dirPathArg, sourceMap);
-    if (gen !== this._scanGen) {
+    // ...except over a painted snapshot: any real scan beats last session's
+    // list. A call already in flight when the snapshot painted (the VR match
+    // at start-up) would otherwise be dropped by the revalidation's newer
+    // generation and resolve onto the snapshot. Applied now, the newer scan
+    // still replaces it when it lands; if the newer one lands first, the list
+    // is no longer a snapshot and this one is dropped as before.
+    if (gen !== this._scanGen && !this._videosFromSnapshot) {
       console.log('[Library] a newer scan started meanwhile: this scan\'s result is dropped');
       return;
     }
@@ -1123,6 +1175,18 @@ export class Library {
     this._videos = videos;
     this._videosByPath = new Map(videos.map(v => [v.path, v]));
     this._videosFromSnapshot = false; // this session's scan from here on
+    const failedPaths = Array.isArray(result) ? [] : (result?.failedPaths || []);
+    // The key that may save this list, set in the same step as the list. Only
+    // a scan where every source listed: a snapshot missing a whole source
+    // would paint the library without it next time. Set any later and a save
+    // timer pending from before this scan could fire during the await below
+    // and store this (partial) list under the last scan's complete key.
+    this._snapshotKeyForScan = failedPaths.length === 0
+      ? snapshotKey({
+        sources: activeSources,
+        folderScriptsAsVariants: this._settings.get('library.folderScriptsAsVariants') === true,
+      })
+      : null;
     // Saved streams join the scanned videos (2026-11-23, SCOPE-saved-streams.md).
     this._mergeStreams();
     this._emptiedNoSource = false; // a scan's list again (R3-12)
@@ -1138,7 +1202,6 @@ export class Library {
     // A failed scan is the STRONGEST evidence a location is unreachable,
     // stronger than the periodic probe, because it just tried and failed.
     // It must feed the same guard.
-    const failedPaths = Array.isArray(result) ? [] : (result?.failedPaths || []);
     this._failedScanPaths = new Set(failedPaths);
     if (failedPaths.length > 0) {
       const { showToast } = await import('../js/toast.js');
@@ -1197,15 +1260,7 @@ export class Library {
     // Following playlists take in what this scan found (zaikechi #381).
     this.onScanned?.();
 
-    // Keep this scan for the next launch's instant paint. Only a scan where
-    // every source listed: a snapshot missing a whole source would paint the
-    // library without it next time.
-    this._snapshotKeyForScan = failedPaths.length === 0
-      ? snapshotKey({
-        sources: activeSources,
-        folderScriptsAsVariants: this._settings.get('library.folderScriptsAsVariants') === true,
-      })
-      : null;
+    // Keep this scan for the next launch's instant paint (key set above).
     this._scheduleSnapshotSave();
   }
 
@@ -1221,7 +1276,7 @@ export class Library {
    * false for everything until the real scan lands, the safe direction for
    * any user action taken meanwhile. The real scan replaces all of it.
    */
-  async _paintFromSnapshot() {
+  async _paintFromSnapshot({ revalidation = null } = {}) {
     const api = window.funsync?.librarySnapshot;
     if (!api?.read) return false;
     const sources = this._settings.get('library.sources') || [];
@@ -1250,6 +1305,8 @@ export class Library {
     this._unmatchedSubtitles = snap.unmatchedSubtitles;
     this._allFunscripts = snap.allFunscripts;
     this._videosFromSnapshot = true;
+    // In the same step as the flag: see `_scanDirectory`.
+    if (revalidation) this._revalidation = revalidation;
     this._mergeStreams();
     // No scan evidence of any kind yet (see the doc comment).
     this._failedScanPaths = new Set();
@@ -1280,7 +1337,8 @@ export class Library {
       this._snapshotSaveTimer = null;
       if (this._videosFromSnapshot || this._scanning || !this._snapshotKeyForScan) return;
       try {
-        const payload = buildSnapshotPayload({
+        // Sent as JSON text: the main process writes it without parsing.
+        const payload = buildSnapshotWrite({
           key: this._snapshotKeyForScan,
           videos: this._videos,
           unmatchedFunscripts: this._unmatchedFunscripts,
@@ -9591,6 +9649,13 @@ export class Library {
     // Re-register videos with the VR content server / web remote backend.
     // Also pushes collections/playlists/categories so the phone can browse
     // the same groupings the desktop shows (view-only — no CRUD on phone).
+    //
+    // Never a painted snapshot (library-snapshot.js): it is display-only, and
+    // the phone / VR headset would otherwise list last session's videos,
+    // deleted files included, and keep them if the scan behind it failed.
+    // Callers that only check `_videos.length` (an association edit, a
+    // backend restart) land here; the real scan registers when it finishes.
+    if (this._videosFromSnapshot) return;
     const port = this._settings.get('backend.port') || 5123;
     // Custom thumbnails reach the phone too (F7): the backend applies
     // frame pins to its thumb generation and serves uploaded posters

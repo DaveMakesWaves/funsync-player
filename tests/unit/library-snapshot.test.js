@@ -40,9 +40,14 @@ describe('snapshot store (main process)', () => {
     expect(await store.read('')).toBeNull();
 
     const file = path.join(tmp, FILE_NAME);
-    const data = JSON.parse(fs.readFileSync(file, 'utf8'));
-    fs.writeFileSync(file, JSON.stringify({ ...data, version: SNAPSHOT_VERSION - 1 }));
+    const [headerLine, body] = fs.readFileSync(file, 'utf8').split('\n');
+    const header = JSON.parse(headerLine);
+    fs.writeFileSync(file, `${JSON.stringify({ ...header, version: SNAPSHOT_VERSION - 1 })}\n${body}`);
     expect(await store.read('k1')).toBeNull();
+    // The version-1 format: one JSON object, no header line.
+    fs.writeFileSync(file, JSON.stringify({ ...JSON.parse(body), version: 1 }));
+    expect(await store.read('k1')).toBeNull();
+    expect(await store.readRaw('k1')).toBeNull();
 
     fs.writeFileSync(file, '{"key":"k1","videos":[{"pa');
     expect(await store.read('k1')).toBeNull();
@@ -64,6 +69,29 @@ describe('snapshot store (main process)', () => {
     expect(results[3]).toBe(true);
     expect((await store.read('k')).videos[0].path).toBe('/v4.mp4');
     expect(fs.readdirSync(tmp)).toEqual([FILE_NAME]);
+  });
+
+  // The main process must not parse or build a snapshot body: tens of MB on a
+  // large library, and JSON.parse plus the IPC clone ran on the main thread
+  // (~250 ms for a real 12.8 MB file, seconds near the cap), freezing the app.
+  it('readRaw checks the key from the header alone and returns the body as text', async () => {
+    const store = createLibrarySnapshotStore({ dir: tmp, log: quietLog });
+    const json = JSON.stringify({ key: 'k1', videos: [video('/a.mp4')] });
+    expect(await store.write({ key: 'k1', json })).toBe(true);
+    expect(await store.readRaw('k1')).toBe(json);
+    expect(await store.readRaw('other')).toBeNull();
+    // A body main cannot parse still passes main (the renderer rejects it):
+    // proof the body is not parsed there.
+    expect(await store.write({ key: 'k1', json: '{"key":"k1","videos":[{"pa' })).toBe(true);
+    expect(await store.readRaw('k1')).toBe('{"key":"k1","videos":[{"pa');
+    expect(readSnapshotPayload(await store.readRaw('k1'), 'k1')).toBeNull();
+  });
+
+  it('the renderer reads the text body readRaw returns', async () => {
+    const store = createLibrarySnapshotStore({ dir: tmp, log: quietLog });
+    await store.write({ key: 'k1', videos: [video('/a.mp4'), video('/b.mp4')] });
+    const got = readSnapshotPayload(await store.readRaw('k1'), 'k1');
+    expect(got.videos.map((v) => v.path)).toEqual(['/a.mp4', '/b.mp4']);
   });
 
   it('clear() removes the file', async () => {

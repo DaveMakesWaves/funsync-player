@@ -33,27 +33,46 @@ export function snapshotKey({ sources, folderScriptsAsVariants = false }) {
 }
 
 /**
- * The payload to store for one finished full scan.
- * @returns {object|null} null when there is nothing worth storing
+ * What the renderer sends to the store for one finished full scan: the key
+ * and the body as JSON text. Serialized here, not in the main process, so a
+ * large library's snapshot never parses or stringifies on the main thread
+ * (electron/library-snapshot.js).
+ * @returns {{key: string, json: string}|null} null when there is nothing worth storing
  */
-export function buildSnapshotPayload({ key, videos, unmatchedFunscripts, unmatchedSubtitles, allFunscripts }) {
+export function buildSnapshotWrite({ key, videos, unmatchedFunscripts, unmatchedSubtitles, allFunscripts }) {
   if (!key) return null;
   const files = (Array.isArray(videos) ? videos : []).filter((v) => v && !v._stream);
   if (files.length === 0) return null;
-  return JSON.parse(JSON.stringify({
+  return {
     key,
-    videos: files,
-    unmatchedFunscripts: Array.isArray(unmatchedFunscripts) ? unmatchedFunscripts : [],
-    unmatchedSubtitles: Array.isArray(unmatchedSubtitles) ? unmatchedSubtitles : [],
-    allFunscripts: Array.isArray(allFunscripts) ? allFunscripts : [],
-  }));
+    json: JSON.stringify({
+      key,
+      videos: files,
+      unmatchedFunscripts: Array.isArray(unmatchedFunscripts) ? unmatchedFunscripts : [],
+      unmatchedSubtitles: Array.isArray(unmatchedSubtitles) ? unmatchedSubtitles : [],
+      allFunscripts: Array.isArray(allFunscripts) ? allFunscripts : [],
+    }),
+  };
 }
 
 /**
- * A stored snapshot, checked before any of it is shown. Returns null for
- * anything malformed, so a bad file costs one cold launch and nothing else.
+ * The payload to store for one finished full scan, as an object.
+ * @returns {object|null} null when there is nothing worth storing
+ */
+export function buildSnapshotPayload(opts) {
+  const w = buildSnapshotWrite(opts);
+  return w ? JSON.parse(w.json) : null;
+}
+
+/**
+ * A stored snapshot, checked before any of it is shown. Takes the body as the
+ * store returns it (JSON text) or already parsed. Returns null for anything
+ * malformed, so a bad file costs one cold launch and nothing else.
  */
 export function readSnapshotPayload(data, key) {
+  if (typeof data === 'string') {
+    try { data = JSON.parse(data); } catch { return null; }
+  }
   if (!data || typeof data !== 'object' || !key || data.key !== key) return null;
   if (!Array.isArray(data.videos)) return null;
   const videos = data.videos.filter((v) => v && typeof v.path === 'string' && v.path && !v._stream);

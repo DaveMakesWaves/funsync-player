@@ -94,9 +94,11 @@ describe('cold launch with a snapshot for these sources', () => {
     await run;
     await vi.advanceTimersByTimeAsync(5000);
     expect(snapshotWrite).toHaveBeenCalledTimes(1);
+    // Sent as JSON text, so the main process never parses or builds it.
     const payload = snapshotWrite.mock.calls[0][0];
     expect(payload.key).toBe(KEY);
-    expect(payload.videos.map((v) => v.name)).toEqual(['Fresh.mp4']);
+    expect(typeof payload.json).toBe('string');
+    expect(JSON.parse(payload.json).videos.map((v) => v.name)).toEqual(['Fresh.mp4']);
   });
 
   it('a non-forced ensureScanned waits for the scan instead of reading the snapshot', async () => {
@@ -183,5 +185,89 @@ describe('when the snapshot must not be painted', () => {
     await run;
     await vi.advanceTimersByTimeAsync(5000);
     expect(snapshotWrite).not.toHaveBeenCalled();
+  });
+});
+
+// Review follow-ups on the snapshot paint (2026-12-01).
+describe('after a failed revalidation, and around it', () => {
+  const snapshot = { key: KEY, videos: [vid('Old.mp4')] };
+
+  it('showing the view again scans again, behind the snapshot, instead of reusing it', async () => {
+    const lib = makeLib({ snapshot });
+    window.funsync.scanDirectory = vi.fn(() => Promise.reject(new Error('EIO')));
+    await lib._scanDirectory('C:\Lib', {});
+    expect(lib._videosFromSnapshot).toBe(true);
+    lib._lastScanKey = 'C:\Lib';
+    // show() must not take the cache path: nothing would ever retry.
+    expect(lib._canReuseScan('C:\Lib')).toBe(false);
+
+    // The retry keeps the snapshot on screen (no loading state) and is a
+    // revalidation that waiters can follow.
+    window.funsync.scanDirectory = vi.fn(() => new Promise((resolve) => scans.push(resolve)));
+    scans = [];
+    const run = lib._scanDirectory('C:\Lib', {});
+    await flush();
+    expect(lib._showLoadingState).not.toHaveBeenCalled();
+    expect(lib._scanning).toBeFalsy();
+    expect(lib._revalidation).not.toBeNull();
+    expect(lib._canReuseScan('C:\Lib')).toBe(true);   // a scan runs: the list stands
+    scans[0]({ videos: [vid('New.mp4')], failedPaths: [] });
+    await run;
+    expect(lib._videos.map((v) => v.name)).toEqual(['New.mp4']);
+    expect(lib._videosFromSnapshot).toBe(false);
+    expect(lib._canReuseScan('C:\Lib')).toBe(true);   // this session's scan now
+  });
+
+  it('a this-session scan is reused as before', () => {
+    const lib = makeLib();
+    lib._videos = [vid('A.mp4')];
+    lib._lastScanKey = 'C:\Lib';
+    expect(lib._canReuseScan('C:\Lib')).toBe(true);
+    expect(lib._canReuseScan('C:\Other')).toBe(false);
+  });
+
+  it('a save pending from the last scan never stores a later partial scan under the complete key', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const lib = makeLib({ snapshot: null });
+    // A complete scan, then an association edit schedules a save.
+    const first = lib.ensureScanned({ forceRescan: true });
+    await vi.advanceTimersByTimeAsync(0);
+    scans[0]({ videos: [vid('A.mp4'), vid('B.mp4')], failedPaths: [] });
+    await first;
+    await vi.advanceTimersByTimeAsync(5000);
+    snapshotWrite.mockClear();
+    lib._scheduleSnapshotSave();
+    // The next scan loses the source. The pending save fires the moment its
+    // list is in place (the earliest point of the window, before the toast's
+    // await): it must not save that list under the last scan's key.
+    lib._mergeStreams = vi.fn(() => { vi.advanceTimersByTime(5000); });
+    const second = lib.ensureScanned({ forceRescan: true });
+    await vi.advanceTimersByTimeAsync(0);
+    scans[1]({ videos: [vid('A.mp4')], failedPaths: ['C:\Lib'] });
+    await second;
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(lib._mergeStreams).toHaveBeenCalled();
+    expect(snapshotWrite).not.toHaveBeenCalled();
+  });
+
+  it('the refresh button spins on the header rebuilt by a hide/show, and stops when the scan lands', async () => {
+    const lib = makeLib({ snapshot });
+    const container = document.createElement('div');
+    container.innerHTML = '<button class="library__refresh-btn"></button>';
+    lib._container = container;
+    const run = lib._scanDirectory('C:\Lib', {});
+    await flush();
+    expect(container.querySelector('.library__refresh-btn').classList.contains('library__refresh-btn--spinning')).toBe(true);
+
+    // hide/show rebuilds the header: the old button is gone. The rebuild
+    // spins the new one while a revalidation runs (as `_renderWithHeader`).
+    container.innerHTML = '<button class="library__refresh-btn"></button>';
+    const fresh = container.querySelector('.library__refresh-btn');
+    if (lib._revalidation) fresh.classList.add('library__refresh-btn--spinning');
+    expect(fresh.classList.contains('library__refresh-btn--spinning')).toBe(true);
+
+    scans[0]({ videos: [vid('A.mp4')], failedPaths: [] });
+    await run;
+    expect(fresh.classList.contains('library__refresh-btn--spinning')).toBe(false);
   });
 });
