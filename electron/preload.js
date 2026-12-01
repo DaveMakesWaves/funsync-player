@@ -140,6 +140,13 @@ contextBridge.exposeInMainWorld('funsync', {
   // Library
   selectDirectory: () => ipcRenderer.invoke('select-directory'),
   scanDirectory: (dirPath, sourceMap) => ipcRenderer.invoke('scan-directory', dirPath, sourceMap),
+  // The last full library scan, painted at launch while the real scan runs
+  // (electron/library-snapshot.js). Display-only on the renderer side.
+  librarySnapshot: {
+    read: (key) => ipcRenderer.invoke('library-snapshot:read', key),
+    write: (payload) => ipcRenderer.invoke('library-snapshot:write', payload),
+    clear: () => ipcRenderer.invoke('library-snapshot:clear'),
+  },
   // `{ multiple: true }`: several files, answered as a list (N-04).
   // `{ defaultPath }`: open at that script's folder, or its nearest existing
   // parent (Locate, 2026-11-18; main validates it).

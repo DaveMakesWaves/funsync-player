@@ -1,3 +1,11 @@
+// libuv's thread pool runs every async fs call (readdir, stat, open). Its
+// default of 4 threads capped the library walk at 4 folder listings in
+// flight, which on a NAS / SMB share is the difference between seconds and
+// minutes (library-scan.js WALK_CONCURRENCY). The pool is created on first
+// use, so this must be set before any async fs work; a value already in the
+// environment wins.
+if (!process.env.UV_THREADPOOL_SIZE) process.env.UV_THREADPOOL_SIZE = '16';
+
 const { app, BrowserWindow, ipcMain, dialog, Menu, globalShortcut, shell, webContents } = require('electron');
 const path = require('path');
 const fs = require('fs');
@@ -1825,6 +1833,20 @@ ipcMain.handle('scan-directory', async (_event, dirPathOrPaths, sourceMap) => {
     folderScriptsAsVariants: store.getSetting('library.folderScriptsAsVariants') === true,
   });
 });
+
+// The library's last scan, for an instant paint at launch (library-snapshot.js).
+// Created on first use so it reads userData after the portable-mode override.
+let librarySnapshot = null;
+const getLibrarySnapshot = () => {
+  if (!librarySnapshot) {
+    const { createLibrarySnapshotStore } = require('./library-snapshot');
+    librarySnapshot = createLibrarySnapshotStore({ dir: app.getPath('userData'), log });
+  }
+  return librarySnapshot;
+};
+ipcMain.handle('library-snapshot:read', (_event, key) => getLibrarySnapshot().read(key));
+ipcMain.handle('library-snapshot:write', (_event, payload) => getLibrarySnapshot().write(payload));
+ipcMain.handle('library-snapshot:clear', () => getLibrarySnapshot().clear());
 
 // `{ multiple: true }` (N-04, the variation pickers' Browse...): several
 // files, answered as a list. Every other caller asks for one file and gets

@@ -32,6 +32,7 @@ import {
 } from '../js/multi-axis.js';
 import { extractEmbeddedAxes } from '../js/embedded-multi-axis.js';
 import * as thumbCache from '../js/thumbnail-cache.js';
+import { snapshotKey, buildSnapshotPayload, readSnapshotPayload } from '../js/library-snapshot.js';
 import { buildNoVideoTile, isScriptPath, scriptItem } from '../js/no-video-tile.js';
 import { isAudioPath, audioDuration } from '../js/video-load-check.js';
 import { looseScripts, allScripts } from '../js/loose-scripts.js';
@@ -289,6 +290,14 @@ export class Library {
     this._unavailablePaths = new Set();
     this._scanning = false;
     this._lastScanKey = null;
+    // Library snapshot (stale-while-revalidate, library-snapshot.js). True
+    // while `_videos` is the last session's snapshot rather than a scan of
+    // this session: display-only, see `_paintFromSnapshot`.
+    this._videosFromSnapshot = false;
+    // The scan replacing a painted snapshot, when one is running. Set only
+    // while `_videosFromSnapshot`, so `ensureScanned()` can wait for it.
+    this._revalidation = null;
+    this._snapshotSaveTimer = null;
 
     // Hover preview state (singleton video element — avoids Electron memory leak #18277)
     this._previewVideo = null;
@@ -486,6 +495,19 @@ export class Library {
       this._stashLibraryListenerAttached = true;
     }
 
+    // The snapshot stores videos with their associations applied, so an
+    // association edit re-saves it (debounced); otherwise the next launch
+    // would paint the old pairing until its scan finished.
+    if (!this._snapshotListenerAttached) {
+      eventBus.on('settings:changed', ({ path } = {}) => {
+        if (typeof path === 'string'
+            && /^library\.(associations|subtitleAssociations|manualVariants)\b/.test(path)) {
+          this._scheduleSnapshotSave();
+        }
+      });
+      this._snapshotListenerAttached = true;
+    }
+
     // Resolve which directories to scan — all enabled sources, excluding unavailable (disconnected drives).
     // `library.directory` is a legacy singleton setting that app.js migrates into `library.sources` on
     // startup, so there's no need to fall back to it here.
@@ -580,8 +602,9 @@ export class Library {
   async refresh() {
     // A scan is running: run once more when it ends, so what changed since it
     // started (a folder back, a drive plugged in) is not missed. The press
-    // was dropped (test day 2026-11-24, B023).
-    if (this._scanning) { this._refreshAgain = true; return; }
+    // was dropped (test day 2026-11-24, B023). A snapshot's revalidation is a
+    // scan too, even though the grid stays interactive during it.
+    if (this._scanning || this._revalidation) { this._refreshAgain = true; return; }
     const btn = this._container?.querySelector('.library__refresh-btn');
     if (btn) btn.classList.add('library__refresh-btn--spinning');
     const { showToast } = await import('../js/toast.js');
@@ -976,9 +999,22 @@ export class Library {
   }
 
   async _scanDirectory(_dirPath, _sourceMap) {
-    this._scanning = true;
-    this._showLoadingState();
     const _scanT0 = performance.now();
+
+    // Cold library (nothing scanned this session): paint the last session's
+    // snapshot at once and scan behind it, instead of a loading state for
+    // the whole scan, minutes on a large or networked library. The grid stays
+    // interactive (`_scanning` stays false: the list is complete and
+    // coherent, just possibly stale), and the refresh button spins until the
+    // scan replaces it.
+    const painted = !this._videos?.some((v) => !v._stream) && await this._paintFromSnapshot();
+    const refreshBtn = painted ? this._container?.querySelector('.library__refresh-btn') : null;
+    if (painted) {
+      refreshBtn?.classList.add('library__refresh-btn--spinning');
+    } else {
+      this._scanning = true;
+      this._showLoadingState();
+    }
 
     // try/finally: if ensureScanned throws (permission denied, IPC crash,
     // disk error), we MUST reset _scanning. The flag gates _applyFilters
@@ -986,13 +1022,17 @@ export class Library {
     // freeze every filter, search, and tab-switch until the user
     // restarted the app.
     try {
-      await this.ensureScanned({ forceRescan: true });
+      const scan = this.ensureScanned({ forceRescan: true });
+      if (painted) this._revalidation = scan;
+      await scan;
     } catch (err) {
       console.error('[Library] Scan failed:', err);
       const { showToast } = await import('../js/toast.js');
       showToast(t('library.scanFailed', { error: err.message || err }), 'error', 6000);
     } finally {
       this._scanning = false;
+      this._revalidation = null;
+      refreshBtn?.classList.remove('library__refresh-btn--spinning');
       record(`library scan (${this._videos?.length || 0} videos)`, performance.now() - _scanT0);
       // A Refresh pressed while this scan ran (B023): one more, after it.
       if (this._refreshAgain) {
@@ -1039,7 +1079,14 @@ export class Library {
    * matching logic and manual-association application live in one place.
    */
   async ensureScanned({ forceRescan = false } = {}) {
-    if (!forceRescan && this._videos?.some((v) => !v._stream)) return;
+    // A painted snapshot is not a scan. Callers that ask for "the scanned
+    // library" (VR matching, the variation picker) wait for the scan behind
+    // it rather than read last session's list; if that scan failed, they
+    // scan for themselves below.
+    if (!forceRescan && this._videosFromSnapshot && this._revalidation) {
+      try { await this._revalidation; } catch { /* scanned again below */ }
+    }
+    if (!forceRescan && !this._videosFromSnapshot && this._videos?.some((v) => !v._stream)) return;
 
     const sources = this._settings.get('library.sources') || [];
     const unavailable = this._unavailablePaths || new Set();
@@ -1075,6 +1122,7 @@ export class Library {
     this._allFunscripts = Array.isArray(result) ? [] : (result?.allFunscripts || []);
     this._videos = videos;
     this._videosByPath = new Map(videos.map(v => [v.path, v]));
+    this._videosFromSnapshot = false; // this session's scan from here on
     // Saved streams join the scanned videos (2026-11-23, SCOPE-saved-streams.md).
     this._mergeStreams();
     this._emptiedNoSource = false; // a scan's list again (R3-12)
@@ -1148,6 +1196,102 @@ export class Library {
 
     // Following playlists take in what this scan found (zaikechi #381).
     this.onScanned?.();
+
+    // Keep this scan for the next launch's instant paint. Only a scan where
+    // every source listed: a snapshot missing a whole source would paint the
+    // library without it next time.
+    this._snapshotKeyForScan = failedPaths.length === 0
+      ? snapshotKey({
+        sources: activeSources,
+        folderScriptsAsVariants: this._settings.get('library.folderScriptsAsVariants') === true,
+      })
+      : null;
+    this._scheduleSnapshotSave();
+  }
+
+  /**
+   * Paint the last session's scan (library-snapshot.js) when it was taken
+   * from exactly the sources active now. Returns true when it painted.
+   *
+   * DISPLAY ONLY. The stored videos already carry the associations, variants
+   * and tags applied when the snapshot was taken, so nothing here runs the
+   * association pass, re-homes, prunes, registers with the backend or tells
+   * following playlists: all of those act on evidence, and a snapshot is not
+   * evidence. `_scannedSourceRoots` stays empty, so `_isProvablyGone` answers
+   * false for everything until the real scan lands, the safe direction for
+   * any user action taken meanwhile. The real scan replaces all of it.
+   */
+  async _paintFromSnapshot() {
+    const api = window.funsync?.librarySnapshot;
+    if (!api?.read) return false;
+    const sources = this._settings.get('library.sources') || [];
+    const unavailable = this._unavailablePaths || new Set();
+    const active = sources.filter((s) => s?.path && s.enabled !== false && !unavailable.has(s.path));
+    const key = snapshotKey({
+      sources: active,
+      folderScriptsAsVariants: this._settings.get('library.folderScriptsAsVariants') === true,
+    });
+    if (!key) return false;
+    const gen = this._scanGen || 0;
+    let snap = null;
+    try {
+      snap = readSnapshotPayload(await api.read(key), key);
+    } catch (err) {
+      console.warn('[Library] snapshot read failed:', err?.message || err);
+      return false;
+    }
+    // A scan finished (or started) while the file was read: it wins.
+    if (!snap || gen !== (this._scanGen || 0) || this._videos?.some((v) => !v._stream)) return false;
+
+    const t0 = performance.now();
+    this._videos = snap.videos;
+    this._videosByPath = new Map(snap.videos.map((v) => [v.path, v]));
+    this._unmatchedFunscripts = snap.unmatchedFunscripts;
+    this._unmatchedSubtitles = snap.unmatchedSubtitles;
+    this._allFunscripts = snap.allFunscripts;
+    this._videosFromSnapshot = true;
+    this._mergeStreams();
+    // No scan evidence of any kind yet (see the doc comment).
+    this._failedScanPaths = new Set();
+    this._skippedScanPaths = new Set();
+    this._scannedSourceRoots = [];
+    for (const video of this._videos) {
+      const cached = this._durationCache.get(video.path);
+      if (cached && !video.duration) video.duration = cached;
+    }
+    this._hydrateSpeedStatsCache();
+    this._hydrateDurationCache();
+    this._folderIndex = buildFolderIndex(this._videos, sources);
+    this._applyFilters();
+    mark(`library painted from snapshot (${snap.videos.length} videos)`);
+    console.log(`[Library] Painted ${snap.videos.length} videos from the last scan in ${Math.round(performance.now() - t0)}ms; rescanning behind it`);
+    return true;
+  }
+
+  /**
+   * Store the current scan for the next launch, debounced: a burst of
+   * association edits writes once. Skipped while the list is itself a
+   * snapshot (nothing new to store) or when the last scan was not complete.
+   */
+  _scheduleSnapshotSave(delayMs = 1500) {
+    if (!window.funsync?.librarySnapshot?.write) return;
+    clearTimeout(this._snapshotSaveTimer);
+    this._snapshotSaveTimer = setTimeout(() => {
+      this._snapshotSaveTimer = null;
+      if (this._videosFromSnapshot || this._scanning || !this._snapshotKeyForScan) return;
+      try {
+        const payload = buildSnapshotPayload({
+          key: this._snapshotKeyForScan,
+          videos: this._videos,
+          unmatchedFunscripts: this._unmatchedFunscripts,
+          unmatchedSubtitles: this._unmatchedSubtitles,
+          allFunscripts: this._allFunscripts,
+        });
+        if (payload) window.funsync.librarySnapshot.write(payload).catch(() => {});
+      } catch (err) {
+        console.warn('[Library] snapshot save failed:', err?.message || err);
+      }
+    }, delayMs);
   }
 
   /**
@@ -1375,6 +1519,13 @@ export class Library {
     this._folderIndex = buildFolderIndex([], this._settings.get('library.sources') || []);
     this._mergeStreams();
     this._lastScanKey = null;
+    // No source left: the stored snapshot names paths the user just removed.
+    // It would never be painted (its key no longer matches), but it should
+    // not linger on disk either.
+    this._videosFromSnapshot = false;
+    this._snapshotKeyForScan = null;
+    clearTimeout(this._snapshotSaveTimer);
+    window.funsync?.librarySnapshot?.clear?.().catch?.(() => {});
     // The registry only ever holds what a scan or this sent, so with nothing
     // dropped here there is nothing to tell it.
     if (had) this._registerWithBackend();
