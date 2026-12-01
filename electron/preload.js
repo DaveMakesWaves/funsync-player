@@ -139,7 +139,10 @@ contextBridge.exposeInMainWorld('funsync', {
 
   // Library
   selectDirectory: () => ipcRenderer.invoke('select-directory'),
-  scanDirectory: (dirPath, sourceMap) => ipcRenderer.invoke('scan-directory', dirPath, sourceMap),
+  scanDirectory: (dirPath, sourceMap, opts) => ipcRenderer.invoke('scan-directory', dirPath, sourceMap, opts),
+  // Each path's { dateAdded, size }, in order: the library's scan skips them
+  // and fills them in after showing the list (library-scan.js statVideos).
+  statVideos: (paths) => ipcRenderer.invoke('library:stat-videos', paths),
   // The last full library scan, painted at launch while the real scan runs
   // (electron/library-snapshot.js). Display-only on the renderer side.
   librarySnapshot: {

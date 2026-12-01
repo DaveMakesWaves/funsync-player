@@ -276,9 +276,14 @@ async function rootListable(dirPath, { timeoutMs = 800, opendir = fs.promises.op
  * @param {boolean} [opts.folderScriptsAsVariants]  Settings > Library "One-video
  *   folders" (`library.folderScriptsAsVariants`, FT-102): a folder holding
  *   exactly one video offers every script in it as a variant of that video
+ * @param {boolean} [opts.withStats=true]  false skips the per-video stat pass:
+ *   every video comes back with `dateAdded: 0` and `size: null` (unknown), and
+ *   the caller fills them later with `statVideos`. On a network share that
+ *   pass was a minute of a cold scan (10.6k videos at ~5.5 ms each on SMB,
+ *   whatever the thread-pool size), so the library shows the list without it.
  * @returns {Promise<{videos, unmatchedFunscripts, unmatchedSubtitles, allFunscripts, failedPaths, skippedPaths}>}
  */
-async function scanLibrary(dirPathOrPaths, sourceMap, { log = console, readdir, folderScriptsAsVariants = false, probeTransportStream = isTransportStream } = {}) {
+async function scanLibrary(dirPathOrPaths, sourceMap, { log = console, readdir, folderScriptsAsVariants = false, probeTransportStream = isTransportStream, withStats = true } = {}) {
   // Accept a single path or array of paths (multi-source)
   // sourceMap: optional { path: sourceName } mapping for VR content server grouping
   const dirPaths = Array.isArray(dirPathOrPaths) ? dirPathOrPaths : [dirPathOrPaths];
@@ -668,20 +673,12 @@ async function scanLibrary(dirPathOrPaths, sourceMap, { log = console, readdir, 
     videosPerDir.set(dir, (videosPerDir.get(dir) || 0) + 1);
   }
 
-  // Batched stat pass to fill `dateAdded` and `size`. Runs all stats in
-  // parallel (libuv's thread pool naturally caps concurrency). Typical cost
-  // for 1000 videos: ~10-50ms on SSD, ~100-500ms on HDD. Failures fall back
-  // to 0 which sorts to the "oldest" end of the list, and to an unknown size.
-  await Promise.all(videos.map(async (v) => {
-    try {
-      const st = await fs.promises.stat(v.path);
-      v.dateAdded = st.mtimeMs || 0;
-      v.size = Number.isSafeInteger(st.size) && st.size >= 0 ? st.size : null;
-    } catch {
-      v.dateAdded = 0;
-      v.size = null;
-    }
-  }));
+  // Stat pass to fill `dateAdded` and `size` (statVideos), unless the caller
+  // fills them itself afterwards (`withStats: false`).
+  if (withStats) {
+    const stats = await statVideos(videos.map((v) => v.path));
+    videos.forEach((v, i) => { v.dateAdded = stats[i].dateAdded; v.size = stats[i].size; });
+  }
 
   // Fuzzy match pass: pair unmatched videos with high-confidence funscript matches
   // Uses token overlap (Jaccard index) — same logic as renderer fuzzy-match.js
@@ -910,4 +907,32 @@ async function scanLibrary(dirPathOrPaths, sourceMap, { log = console, readdir, 
   return { videos, unmatchedFunscripts, unmatchedSubtitles, allFunscripts, failedPaths, skippedPaths };
 }
 
-module.exports = { scanLibrary, walkSource, rootListable, yieldTick, mapLimit, AXIS_SUFFIXES, WALK_CONCURRENCY };
+/**
+ * Each path's `dateAdded` (mtime in ms) and `size` (bytes), in input order.
+ * Runs all stats at once (libuv's thread pool caps the concurrency). Typical
+ * cost for 1000 videos: ~10-50ms on SSD, ~100-500ms on HDD, ~5 s on an SMB
+ * share. A failed stat gives `dateAdded: 0`, which sorts to the "oldest" end,
+ * and `size: null`, unknown, which the Stash trust check treats as trusted.
+ * Anything that is not a non-empty string gets the same failed answer.
+ *
+ * @param {string[]} paths
+ * @returns {Promise<Array<{dateAdded: number, size: number|null}>>}
+ */
+async function statVideos(paths, { stat = fs.promises.stat } = {}) {
+  const list = Array.isArray(paths) ? paths : [];
+  return Promise.all(list.map(async (p) => {
+    if (typeof p !== 'string' || p === '') return { dateAdded: 0, size: null };
+    try {
+      const st = await stat(p);
+      const mtime = Number(st.mtimeMs);
+      return {
+        dateAdded: Number.isFinite(mtime) && mtime > 0 ? mtime : 0,
+        size: Number.isSafeInteger(st.size) && st.size >= 0 ? st.size : null,
+      };
+    } catch {
+      return { dateAdded: 0, size: null };
+    }
+  }));
+}
+
+module.exports = { scanLibrary, statVideos, walkSource, rootListable, yieldTick, mapLimit, AXIS_SUFFIXES, WALK_CONCURRENCY };

@@ -298,6 +298,9 @@ export class Library {
     // while `_videosFromSnapshot`, so `ensureScanned()` can wait for it.
     this._revalidation = null;
     this._snapshotSaveTimer = null;
+    // The scan's sizes and dates, filled in after the list is shown
+    // (`_fillStatsLater`): `{ videos, done }` while that runs, else null.
+    this._statsFill = null;
 
     // Hover preview state (singleton video element — avoids Electron memory leak #18277)
     this._previewVideo = null;
@@ -1156,7 +1159,12 @@ export class Library {
     // LAST and wrote its stale list over the newer one, and on to the backend
     // (the phone) and the missing-source guard (test day 2026-11-24, B023).
     const gen = (this._scanGen = (this._scanGen || 0) + 1);
-    const result = await window.funsync.scanDirectory(dirPathArg, sourceMap);
+    // Sizes and dates come after the list (`_fillStatsLater`): on a network
+    // share they were a minute of the scan (2026-12-01, 10.6k videos on SMB).
+    const statsLater = typeof window.funsync.statVideos === 'function';
+    const result = statsLater
+      ? await window.funsync.scanDirectory(dirPathArg, sourceMap, { withStats: false })
+      : await window.funsync.scanDirectory(dirPathArg, sourceMap);
     // ...except over a painted snapshot: any real scan beats last session's
     // list. A call already in flight when the snapshot painted (the VR match
     // at start-up) would otherwise be dropped by the revalidation's newer
@@ -1169,12 +1177,28 @@ export class Library {
     }
 
     const videos = Array.isArray(result) ? result : (result?.videos || []);
+    // Until its own stats land, a video keeps the date the list it replaces
+    // had for it (this session's last scan, or the snapshot), so a list sorted
+    // by Recently Added does not reshuffle twice. Only the date, only for
+    // display and sorting: the size, which the Stash check and sync go by,
+    // stays unknown until this scan's own stat (`whenStatsReady`).
+    const carriedDates = new Set();
+    if (statsLater && this._videosByPath) {
+      for (const v of videos) {
+        const before = this._videosByPath.get(v.path)?.dateAdded;
+        if (!(v.dateAdded > 0) && Number.isFinite(before) && before > 0) {
+          v.dateAdded = before;
+          carriedDates.add(v);
+        }
+      }
+    }
     this._unmatchedFunscripts = Array.isArray(result) ? [] : (result?.unmatchedFunscripts || []);
     this._unmatchedSubtitles = Array.isArray(result) ? [] : (result?.unmatchedSubtitles || []);
     this._allFunscripts = Array.isArray(result) ? [] : (result?.allFunscripts || []);
     this._videos = videos;
     this._videosByPath = new Map(videos.map(v => [v.path, v]));
     this._videosFromSnapshot = false; // this session's scan from here on
+    if (statsLater) this._fillStatsLater(videos, carriedDates);
     const failedPaths = Array.isArray(result) ? [] : (result?.failedPaths || []);
     // The key that may save this list, set in the same step as the list. Only
     // a scan where every source listed: a snapshot missing a whole source
@@ -1326,6 +1350,70 @@ export class Library {
   }
 
   /**
+   * Fill each scanned video's `size` and `dateAdded` after the list is shown.
+   * The scan skips them (`withStats: false`): one stat per video was a minute
+   * of a cold scan on a network share. The video objects are updated in
+   * place; when they are still the library's list, a Recently Added sort is
+   * redrawn, the backend gets the dates (phone sort), the snapshot is saved
+   * with them, and 'library:stats' is emitted (the start-up Stash sync waits
+   * for it). A failed call leaves every size unknown, which the Stash check
+   * treats as trusted, as a failed stat in the scan always did, and puts back
+   * any date carried over from the list before (`carriedDates`): it is not
+   * this scan's, and the Stash sync sends dates on.
+   */
+  _fillStatsLater(videos, carriedDates = new Set()) {
+    const scanned = videos.filter((v) => v && !v._stream);
+    const fill = { videos, done: null };
+    this._statsFill = fill;
+    const current = () => this._statsFill === fill;
+    fill.done = (async () => {
+      let stats = null;
+      try {
+        stats = scanned.length ? await window.funsync.statVideos(scanned.map((v) => v.path)) : [];
+      } catch (err) {
+        console.warn('[Library] reading sizes and dates failed:', err?.message || err);
+      }
+      if (Array.isArray(stats)) {
+        scanned.forEach((v, i) => {
+          const s = stats[i];
+          v.dateAdded = Number.isFinite(s?.dateAdded) && s.dateAdded > 0 ? s.dateAdded : 0;
+          v.size = Number.isSafeInteger(s?.size) && s.size >= 0 ? s.size : null;
+        });
+      }
+      // A newer scan (or no source at all) replaced this list meanwhile:
+      // that one fills its own, and nothing here may act on this one.
+      if (!current()) return;
+      this._statsFill = null;
+      if (!Array.isArray(stats)) {
+        // A carried-over date is not this scan's: unknown, like a failed stat.
+        for (const v of carriedDates) v.dateAdded = 0;
+      }
+      if (String(this._sortKey || '').startsWith('dateAdded:') && !this._scanning) this._applyFilters();
+      this._registerWithBackend();
+      this._scheduleSnapshotSave();
+      eventBus.emit('library:stats', { count: scanned.length });
+    })();
+    return fill.done;
+  }
+
+  /**
+   * Resolves once the library's list is this session's scan with its sizes
+   * and dates in: it waits for a scan running behind a painted snapshot, then
+   * for that scan's stats. Anything that sends sizes or dates on (Stash sync)
+   * reads the list after this. Never rejects. When the scan behind a snapshot
+   * failed, it resolves with the snapshot still showing.
+   */
+  async whenStatsReady() {
+    if (this._videosFromSnapshot && this._revalidation) {
+      try { await this._revalidation; } catch { /* the snapshot stays */ }
+    }
+    // A Refresh can start a new fill while one is awaited: wait for the last.
+    for (let i = 0; i < 10 && this._statsFill; i++) {
+      try { await this._statsFill.done; } catch { /* never rejects */ }
+    }
+  }
+
+  /**
    * Store the current scan for the next launch, debounced: a burst of
    * association edits writes once. Skipped while the list is itself a
    * snapshot (nothing new to store) or when the last scan was not complete.
@@ -1335,7 +1423,8 @@ export class Library {
     clearTimeout(this._snapshotSaveTimer);
     this._snapshotSaveTimer = setTimeout(() => {
       this._snapshotSaveTimer = null;
-      if (this._videosFromSnapshot || this._scanning || !this._snapshotKeyForScan) return;
+      // The sizes and dates are still on their way: their landing saves it.
+      if (this._videosFromSnapshot || this._scanning || !this._snapshotKeyForScan || this._statsFill) return;
       try {
         // Sent as JSON text: the main process writes it without parsing.
         const payload = buildSnapshotWrite({
@@ -1582,6 +1671,7 @@ export class Library {
     // not linger on disk either.
     this._videosFromSnapshot = false;
     this._snapshotKeyForScan = null;
+    this._statsFill = null;
     clearTimeout(this._snapshotSaveTimer);
     window.funsync?.librarySnapshot?.clear?.().catch?.(() => {});
     // The registry only ever holds what a scan or this sent, so with nothing

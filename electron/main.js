@@ -74,7 +74,7 @@ const audiencePopout = require('./audience-popout-window');
 const playerPopout = require('./player-popout-window');
 const { askRendererToStop, holdCloseForStop, QUIT_STOP_TIMEOUT_MS } = require('./relaunch-stop');
 const { createUnsavedEditsGuard, bringToFront, resetUnlessQuitStarts } = require('./unsaved-edits-guard');
-const { scanLibrary, rootListable } = require('./library-scan');
+const { scanLibrary, statVideos, rootListable } = require('./library-scan');
 const { createStashService, STASH_IPC_CHANNELS } = require('./stash-ipc');
 const { createStashSecret } = require('./stash-secret');
 const { createStashLibraryFile } = require('./stash-library-file');
@@ -1812,7 +1812,7 @@ ipcMain.handle('select-directory', async () => {
   return result.filePaths[0];
 });
 
-ipcMain.handle('scan-directory', async (_event, dirPathOrPaths, sourceMap) => {
+ipcMain.handle('scan-directory', async (_event, dirPathOrPaths, sourceMap, opts) => {
   // The walk and every pairing pass live in library-scan.js, where tests can
   // run them against real folders. Only the backend registration stays here.
   // Settings > Library "One-video folders" (FT-102) is read here, not passed
@@ -1828,10 +1828,23 @@ ipcMain.handle('scan-directory', async (_event, dirPathOrPaths, sourceMap) => {
   // associations applied and a retry while the backend boots
   // (library.js `_registerWithBackend`), and the backend has its thumb-cache
   // folder from `--user-data-dir` at startup (main.py).
+  // `{ withStats: false }`: the library's own full scan, which fills each
+  // video's size and date afterwards ('library:stat-videos') so the list does
+  // not wait a minute for a network share's stats. Every other caller gets
+  // them in the scan, as before.
   return scanLibrary(dirPathOrPaths, sourceMap, {
     log,
     folderScriptsAsVariants: store.getSetting('library.folderScriptsAsVariants') === true,
+    withStats: opts?.withStats !== false,
   });
+});
+
+// Each path's { dateAdded, size }, in order (library-scan.js statVideos).
+ipcMain.handle('library:stat-videos', async (_event, paths) => {
+  const t0 = Date.now();
+  const stats = await statVideos(Array.isArray(paths) ? paths : []);
+  log.info(`[Library] Sizes and dates for ${stats.length} videos in ${Date.now() - t0}ms`);
+  return stats;
 });
 
 // The library's last scan, for an instant paint at launch (library-snapshot.js).
