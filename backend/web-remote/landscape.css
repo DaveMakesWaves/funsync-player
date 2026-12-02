@@ -1,0 +1,159 @@
+/* ============================================================
+   Web remote: phone held in landscape
+
+   Height is the scarce axis there, so:
+     - the bottom nav becomes an icon-only rail on the left
+     - an "FS" logo on top of the rail toggles fullscreen (landscape.js)
+     - the header is dropped on overview pages (no back button to show);
+       pages with a back button keep it
+     - on the video page the header goes too: its back button moves into
+       the rail under the logo, and the video fills the height
+
+   Only touch screens that are short and wide match, so portrait phones,
+   tablets and desktop windows are unaffected.
+
+   REVERT: delete these two lines
+     <link rel="stylesheet" href="./landscape.css">
+     <script type="module" src="./landscape.js"></script>
+   in backend/web-remote/index.html.
+   ============================================================ */
+
+/* The logo exists only in the landscape rail. */
+.landscape-fs { display: none; }
+
+@media (orientation: landscape) and (max-height: 500px) and (pointer: coarse) {
+  #app {
+    --landscape-rail: 56px;
+    grid-template-columns:
+      calc(var(--landscape-rail) + env(safe-area-inset-left, 0px))
+      minmax(0, 1fr);
+    grid-template-rows: auto minmax(0, 1fr);
+  }
+
+  .header {
+    grid-column: 2;
+    grid-row: 1;
+    padding-right: calc(16px + env(safe-area-inset-right, 0px));
+  }
+
+  /* The app sets `hidden` on the back button exactly on the overview
+     pages. A browser without :has() just keeps the header. */
+  #app:has(> .header > #backBtn[hidden]) > .header { display: none; }
+
+  .main {
+    grid-column: 2;
+    grid-row: 2;
+    min-height: 0;
+    padding-right: env(safe-area-inset-right, 0px);
+    padding-bottom: calc(16px + var(--safe-bottom));
+  }
+
+  /* Without the header the toolbar is the topmost element. */
+  #app:has(> .header > #backBtn[hidden]) .toolbar {
+    padding-top: calc(8px + var(--safe-top));
+  }
+
+  .nav-tabs {
+    grid-column: 1;
+    grid-row: 1 / span 2;
+    display: flex;
+    flex-direction: column;
+    align-items: stretch;
+    /* `safe` keeps the first tab reachable if the rail ever overflows. */
+    justify-content: safe center;
+    gap: 4px;
+    min-height: 0;
+    overflow-y: auto;
+    height: auto;
+    /* The top padding clears the FS logo. */
+    padding: calc(var(--safe-top) + var(--landscape-rail)) 0 var(--safe-bottom) env(safe-area-inset-left, 0px);
+    border-top: none;
+    border-right: 1px solid var(--border);
+  }
+
+  .landscape-fs {
+    display: block;
+    position: fixed;
+    top: var(--safe-top);
+    left: env(safe-area-inset-left, 0px);
+    z-index: 9; /* above the rail, below sheets */
+    width: 56px;
+    height: 56px;
+    padding: 0;
+    background: none;
+    border: none;
+    color: var(--text);
+    font-family: inherit;
+    font-size: 20px;
+    font-weight: 700;
+    cursor: pointer;
+  }
+  .landscape-fs:disabled { cursor: default; }
+  .landscape-fs:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+
+  .nav-tabs__tab {
+    position: relative;
+    flex: 0 0 auto;
+    flex-direction: column;
+    justify-content: center;
+    gap: 0;
+    height: 56px;
+    padding: 0;
+  }
+
+  /* Icon only. The label is clipped, not removed, so screen readers
+     still announce each tab by name. */
+  .nav-tabs__label {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
+
+  .nav-tabs__icon svg {
+    width: 24px;
+    height: 24px;
+  }
+
+  /* --- Video page --------------------------------------------------------- */
+
+  /* Only the back button is left of the header, parked under the logo. The
+     filter must go too: it would trap the fixed position inside the header. */
+  #app:has(.player__video-wrap) > .header {
+    position: fixed;
+    top: calc(var(--safe-top) + var(--landscape-rail));
+    left: env(safe-area-inset-left, 0px);
+    z-index: 9;
+    justify-content: center;
+    width: var(--landscape-rail);
+    height: var(--landscape-rail);
+    padding: 0;
+    background: none;
+    border: none;
+    -webkit-backdrop-filter: none;
+    backdrop-filter: none;
+  }
+  #app:has(.player__video-wrap) > .header > :not(.header__back) { display: none; }
+
+  /* Clear the logo and the back button; on very short screens the tabs
+     shrink rather than scroll. */
+  #app:has(.player__video-wrap) > .nav-tabs {
+    padding-top: calc(var(--safe-top) + 2 * var(--landscape-rail));
+  }
+  #app:has(.player__video-wrap) .nav-tabs__tab {
+    flex-shrink: 1;
+    min-height: 40px;
+  }
+
+  #app:has(.player__video-wrap) > .main {
+    padding-top: var(--safe-top);
+    padding-bottom: var(--safe-bottom);
+  }
+
+  /* The video takes the whole visible height; everything else on the page
+     is a scroll away. The iOS pseudo-fullscreen sizes itself. */
+  .main .player__video-wrap:not(.player__video-wrap--fs) > .player__video {
+    height: calc(var(--app-vh, 1vh) * 100 - var(--safe-top) - var(--safe-bottom));
+  }
+}
