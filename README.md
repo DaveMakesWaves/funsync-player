@@ -174,7 +174,7 @@ cd backend && python -m venv .venv && .venv/Scripts/pip install -r requirements.
 npm run build
 ```
 
-Requires Node.js 18+, Python 3.11+, and ffmpeg/ffprobe binaries in the `ffmpeg/` directory (or `ffmpeg-linux/` for Linux).
+Requires Node.js 22.12+, Python 3.11+, and ffmpeg/ffprobe binaries in the `ffmpeg/` directory (or `ffmpeg-linux/` for Linux).
 
 ---
 
