@@ -1,0 +1,45 @@
+# Exact versions for the backend's packages and what they pull in: the set the
+# tests pass on. requirements.txt reads this file (-c), so CI, the build and a
+# fresh venv install exactly these instead of whatever is newest that day.
+#
+# Why (v0.12.0, 2026-12-04): with only lower bounds, CI installed FastAPI
+# 0.165.1, whose new built-in telemetry calls OpenTelemetry's get_logger() with
+# arguments the opentelemetry-api it pulled in (1.46.0) does not take, so nearly
+# every request answered 500 (322 of 730 backend tests failed on both runners;
+# a build that got past them would have shipped that backend). Locally 0.135.3.
+#
+# To move a version: install it in backend/.venv, run the backend tests
+# (and the JS ones), then change it here.
+#
+# yt-dlp is deliberately NOT here: its site support goes stale within weeks,
+# so each build takes the newest (requirements.txt keeps a floor; RELEASE.md).
+# A constraint only applies when the package is installed, so the Windows-only
+# ones below are ignored on Linux.
+
+aiofiles==25.1.0
+annotated-doc==0.0.4
+annotated-types==0.7.0
+anyio==4.13.0
+certifi==2026.2.25
+click==8.3.2
+colorama==0.4.6
+fastapi==0.135.3
+h11==0.16.0
+httpcore==1.0.9
+httpx==0.28.1
+idna==3.11
+iniconfig==2.3.0
+packaging==26.0
+pluggy==1.6.0
+pycryptodomex==3.24.2
+pydantic==2.13.0
+pydantic_core==2.46.0
+Pygments==2.20.0
+pytest==9.0.3
+pytest-asyncio==1.3.0
+python-multipart==0.0.26
+starlette==1.0.0
+typing-inspection==0.4.2
+typing_extensions==4.15.0
+uvicorn==0.44.0
+websockets==16.0
