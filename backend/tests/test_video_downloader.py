@@ -1066,6 +1066,28 @@ def test_a_page_behind_cloudflares_check_fails_as_challenge_not_refused(tmp_path
     assert e.value.code == "challenge"
 
 
+def test_a_failed_job_is_complete_the_moment_it_reads_error(tmp_path, monkeypatch):
+    """The app polls jobs from another thread. A poll that saw status "error"
+    before the error code and `resumable` were set showed a Cloudflare check
+    with no Verify (v0.12.0's Linux build failed the test above once; the
+    same commit passed it on the other runners).
+    Whatever a poll can see once the status is "error" must already be final."""
+    seen_at_error = []
+    real_setattr = vd.Job.__setattr__
+
+    def watch(self, name, value):
+        if name == "status" and value == "error":
+            snap = self.snapshot()
+            seen_at_error.append((snap["error"], snap["resumable"], snap["resolveWith"]))
+        real_setattr(self, name, value)
+
+    monkeypatch.setattr(vd.Job, "__setattr__", watch)
+    m = _sb_manager(monkeypatch, page_headers={"cf-mitigated": "challenge"})
+    job = _wait(m, m.start(SB_PAGE, str(tmp_path), "Some title", allow_tube=True).id)
+    assert job.status == "error"
+    assert seen_at_error == [("challenge", True, "page")]
+
+
 def test_a_plain_refusal_stays_refused(tmp_path, monkeypatch):
     m = _sb_manager(monkeypatch, page_body=b"<html><title>403 Forbidden</title></html>")
     job = _wait(m, m.start(SB_PAGE, str(tmp_path), "Some title", allow_tube=True).id)

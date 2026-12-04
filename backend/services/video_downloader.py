@@ -188,6 +188,16 @@ def cloudflare_challenge(status: int, headers, body: bytes | str = b"") -> bool:
     return any(t in low for t in _CF_TITLES) or b"challenges.cloudflare.com" in low or b"/cdn-cgi/challenge-platform/" in low
 
 
+def _resumable_as(job, status: str) -> bool:
+    """Can a job that ends as `status` (with its error already set) be resumed?
+    Paused, or failed part-way: what is on disk can be continued. A folder that
+    went away can be tried again once it is back (Resume checks it). A site
+    that asked for Cloudflare's check: Resume once it is passed in the app's
+    window (resolve_with 'page')."""
+    return (status in ("paused", "error") and job.has_partial()) or (
+        status == "error" and job.error in ("badFolder", "challenge"))
+
+
 _PAGE_LINK_MAX = 4096
 _HEADER_BAD = re.compile(r"[\r\n\x00]")
 
@@ -898,17 +908,29 @@ class DownloadManager:
                 else:
                     self._ytdlp(job)
                 job.status = "done"
+            # The status changes LAST, after the error, its message and
+            # `resumable`: the app polls these jobs from another thread, and a
+            # poll that saw "error" before them showed a challenge with no
+            # Verify (and a generic error) until the next poll, which a list
+            # that stopped polling then never made (v0.12.0's Linux build
+            # caught it: test_a_page_behind_cloudflares_check...).
             except Paused:
+                job.resumable = _resumable_as(job, "paused")
                 job.status = "paused"
             except Cancelled:
                 job.status = "cancelled"
             except DownloadError as e:
-                job.status, job.error, job.message = "error", e.code, str(e)
+                job.error, job.message = e.code, str(e)
+                job.resumable = _resumable_as(job, "error")
+                job.status = "error"
             except Exception as e:  # network, host changes: shown, never raised
-                job.status, job.error, job.message = "error", "failed", f"{type(e).__name__}: {e}"
+                code, message = "failed", f"{type(e).__name__}: {e}"
                 # The folder went away under it (a drive unplugged): say that.
                 if isinstance(e, OSError) and not os.path.isdir(job.dest_dir):
-                    job.error, job.message = "badFolder", "the folder does not exist"
+                    code, message = "badFolder", "the folder does not exist"
+                job.error, job.message = code, message
+                job.resumable = _resumable_as(job, "error")
+                job.status = "error"
             finally:
                 job.finished = time.time()
         # Out of every except block: the failure's traceback is no longer being
@@ -923,8 +945,8 @@ class DownloadManager:
         # that went away can be tried again once it is back (Resume checks it).
         # A site that asked for Cloudflare's check: Resume once it is passed in
         # the app's window (resolve_with 'page').
-        job.resumable = (job.status in ("paused", "error") and job.has_partial()) or (
-            job.status == "error" and job.error in ("badFolder", "challenge"))
+        # Again here: a cancel's clean-up above may have removed the partial.
+        job.resumable = _resumable_as(job, job.status)
         self._save()
 
     def _stream_to_file(self, job: Job, client: httpx.Client, url: str, ext: str,
