@@ -1227,7 +1227,8 @@ export class StashSettingsBlock {
     let result = null;
     try {
       let videos = [];
-      try { videos = stashSyncVideoList(this._getVideos()); } catch { videos = []; }
+      // May wait for the library's sizes and dates (app.js getStashVideos).
+      try { videos = stashSyncVideoList(await this._getVideos()); } catch { videos = []; }
       result = await this._api.sync({ videos });
     } catch (err) {
       console.warn('[Stash] sync failed:', err?.message || err);
