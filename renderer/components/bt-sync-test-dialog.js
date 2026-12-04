@@ -8,6 +8,7 @@
 import { Modal } from './modal.js';
 import { t } from '../js/i18n.js';
 import { SyncPulser, summariseRoundTrips, clampOffset, pulseKind, OFFSET_MIN, OFFSET_MAX, OFFSET_STEP } from '../js/bt-sync-test.js';
+import { stopStartsMotion } from '../js/buttplug-manager.js';
 
 let active = null; // the running pulser, for Stop all
 
@@ -134,9 +135,18 @@ export function openBtSyncTestDialog({ manager, settings, sync, pausePlayback })
         useIt.hidden = true;
         const wasRunning = pulser?.running;
         if (wasRunning) { pulser.stop(); go.textContent = t('connection.syncTest.start'); }
+        // Measured with stops, and a Lovense Solace's stop starts it moving
+        // (buttplug-manager.js stopStartsMotion): left out, and said so when
+        // it is the only toy, rather than "No answer came back".
+        const measurable = devices.filter((d) => !stopStartsMotion(d));
+        if (measurable.length === 0) {
+          measure.disabled = false;
+          result.textContent = t('connection.syncTest.measureSkippedSolace');
+          return;
+        }
         let samples = [];
         try {
-          for (const d of devices) samples = samples.concat(await manager.measureRoundTrip(d.index, { count: 10 }));
+          for (const d of measurable) samples = samples.concat(await manager.measureRoundTrip(d.index, { count: 10 }));
         } catch { samples = []; }
         const s = summariseRoundTrips(samples);
         measure.disabled = false;

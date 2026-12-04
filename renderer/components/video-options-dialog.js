@@ -53,6 +53,7 @@ import { icon, Play, Clapperboard, Heart, Ban } from '../js/icons.js';
 import { isFavourite, setFavourite, FAVOURITES_PLAYLIST_ID } from '../js/favourites.js';
 import { isDisabled, setDisabled } from '../js/disabled-videos.js';
 import { wireRailKeys } from '../js/rail-keys.js';
+import { FOLDER_TAGS_KEY, folderTagsOf, folderTagOptions, sourceRootsOf } from '../js/folder-tags.js';
 
 /** Rail order (model). */
 export const SECTIONS = M.SECTIONS;
@@ -737,6 +738,9 @@ class VideoOptionsUI {
         // The script file's own tags, as the Tags section lists them (Round 3).
         funscript: (typeof this.host.scriptMetaMap === 'function' && this.host.scriptMetaMap()) || {},
         ...(stashRecord ? { stash: { [this.path]: stashRecord } } : {}),
+        // Tags from folder names (forum #486), as the Tags section lists them:
+        // the rail said 2 where the section said 3 (manual test 2026-12-04).
+        folder: { [this.path]: folderTagsOf(this.path, sourceRootsOf(s.get('library.sources')), folderTagOptions(s.get(FOLDER_TAGS_KEY))) },
       }, {
         scriptPath,
         hidden: s.get('library.hiddenTags') || {},

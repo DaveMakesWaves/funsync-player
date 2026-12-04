@@ -928,3 +928,35 @@ describe('Get tags has its own Undo', () => {
     expect(announceUndo).not.toHaveBeenCalled();
   });
 });
+
+// Forum #486 (Dave 2026-12-04): tags from folder names show in the dialog,
+// named as coming from a folder name, only while a switch is on.
+describe('tags from folder names in the Tags section', () => {
+  const FOLDER_VIDEO = 'C:/lib/[Slibowitz] Pack/Scene.mp4';
+  const settingsWith = (folderTags) => ({
+    'library.sources': [{ id: 's', name: 'Lib', path: 'C:/lib', enabled: true }],
+    'library.folderTags': folderTags,
+  });
+
+  it('a [bracketed] folder name is a chip from "folder name"; Hide on this video hides it', async () => {
+    const ds = makeDs(settingsWith({ brackets: true, folders: false }));
+    const { host } = mount({ ds, video: { path: FOLDER_VIDEO, name: 'Scene' } });
+    await flush();
+    expect(chipKeys(host)).toContain('content:slibowitz');
+    expect(chip(host, 'content:slibowitz').querySelector('.video-options-tags__chip-sources').textContent).toBe('folder name');
+    expect(chipKeys(host)).not.toContain('content:[slibowitz]-pack');
+    // "Where they came from" names the source too (manual test 2026-12-04).
+    const row = host.querySelector('.video-options-tags__source--folder');
+    expect(row).toBeTruthy();
+    expect(row.textContent).toContain('Folder names');
+    expect(row.textContent).toContain('1 tag');
+  });
+
+  it('both switches off: no folder chip', async () => {
+    const ds = makeDs(settingsWith({ brackets: false, folders: false }));
+    const { host } = mount({ ds, video: { path: FOLDER_VIDEO, name: 'Scene' } });
+    await flush();
+    expect(chipKeys(host)).not.toContain('content:slibowitz');
+    expect(host.querySelector('.video-options-tags__source--folder')).toBeNull();
+  });
+});

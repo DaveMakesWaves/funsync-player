@@ -297,6 +297,14 @@ describe('VideoPlayer', () => {
       expect(player._abLoop.a).toBeNull();
       expect(player._abLoop.b).toBeNull();
     });
+
+    it('says whether an Esc has a loop to clear (A alone counts)', () => {
+      expect(player.hasAbLoop()).toBe(false);
+      player.setLoopPoint('a');
+      expect(player.hasAbLoop()).toBe(true);
+      player.clearAbLoop();
+      expect(player.hasAbLoop()).toBe(false);
+    });
   });
 
   describe('_formatTime delegates to formatTime', () => {

@@ -202,6 +202,24 @@ body::-webkit-scrollbar {
 
 .brand-accent { color: var(--accent); }
 
+/* The library's header is the round FunSync logo, not the word (2026-12-03).
+   The title clips long names; with the logo it must not, or Holiday's hat
+   (holiday.css) is cut off above it. */
+.header__title--logo {
+  overflow: visible;
+  display: flex;
+  align-items: center;
+}
+.header__logo {
+  display: block;
+  position: relative;
+  flex: 0 0 auto;
+  width: 30px;
+  height: 30px;
+  border-radius: 50%;
+  background: url('icons/icon-256.png') center / cover no-repeat;
+}
+
 .header__back {
   width: var(--tap-min);
   height: var(--tap-min);
@@ -1247,6 +1265,26 @@ body::-webkit-scrollbar {
 .player__video-wrap--flat .pcx {
   touch-action: none;
 }
+/* Pinch to zoom a normal video (pinch-zoom.js, #475). The browser must not
+   zoom the page for a pinch on the video, but a one-finger drag that starts
+   on it still scrolls the page. Fullscreen has no page to scroll, and
+   zoomed in a one-finger drag moves the picture, so neither leaves any
+   gesture to the browser. Zoomed, the picture is clipped to its frame. */
+.player__video-wrap {
+  touch-action: pan-x pan-y;
+}
+.player__video-wrap--zoomed,
+.player__video-wrap--flat,
+.player__video-wrap--fs,
+.player__video-wrap:fullscreen {
+  touch-action: none;
+}
+.player__video-wrap--zoomed {
+  overflow: hidden;
+}
+.player__video-wrap--zoomed .player__video {
+  transform-origin: 50% 50%;
+}
 .pcx__btn[aria-pressed="true"] {
   color: var(--accent);
 }
@@ -1734,8 +1772,9 @@ body::-webkit-scrollbar {
 /* ========================================================================
  * MODERN interface layer (web remote)
  * ========================================================================
- * Gated on <html data-style="modern"> (always set — the web remote ships
- * Modern to everyone, decision A of SCOPE-modern-theme.md). Same visual
+ * Gated on <html data-style="modern">. The page starts Modern and, since
+ * 2026-12-03, takes the desktop's Interface style (holiday.js: option B of
+ * SCOPE-modern-theme.md; it shipped A, Modern for every phone). Same visual
  * language as the desktop Modern style: real elevation + a lit top edge,
  * softer/consistent corners, soft accent focus rings, and press feedback —
  * all from the EXISTING palette. 44px tap targets + safe-area insets are
@@ -2333,16 +2372,39 @@ html.pfs-lock, html.pfs-lock body { overflow: hidden; }
   min-width: 0;
 }
 
+/* The arrow is a button for the row's other direction (forum #477), boxed so
+   it reads as its own tap target; 40 x 34 inside the 44 px row. */
 .sheet__option-arrow {
   flex-shrink: 0;
-  font-size: 13px;
-  line-height: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 40px;
+  height: 34px;
+  margin: -6px -4px -6px 0;
+  padding: 0 8px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: transparent;
   color: var(--text-secondary);
+  font: inherit;
+  font-size: 15px;
+  line-height: 1;
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+}
+.sheet__option-arrow:active {
+  background: var(--accent-soft, rgba(255, 255, 255, 0.08));
+}
+.sheet__option-arrow:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
 }
 
-/* The selected row is the only one that flips, so it gets the affordance. */
+/* The selected row's arrow in the accent, as its wording. */
 .sheet__option--selected .sheet__option-arrow {
   color: var(--accent);
+  border-color: var(--accent);
 }
 
 /* Stop (DESIGN.md §1.6 S1, §2.15): the desktop's Stop all, in the hold row's

@@ -46,13 +46,17 @@ import { RemotePlaybackProxy } from './remote-playback-proxy.js';
 import { SessionTracker } from './session-tracker.js';
 import { SessionCard } from '../components/session-card.js';
 import { openSessionHistory } from '../components/session-history-modal.js';
-import { SettingsPanel } from '../components/settings-panel.js';
+import { SettingsPanel, SETTINGS_ELSEWHERE } from '../components/settings-panel.js';
 import { ConnectionPanel } from '../components/connection-panel.js';
 import { DragDrop } from './drag-drop.js';
 import { KeyboardHandler } from './keyboard.js';
 import { dataService } from './data-service.js';
 import { showToast, showUndoToast } from './toast.js';
 import { showUpdateAvailableToast, showUpdateReadyToast } from './update-toasts.js';
+import { openWhatsNewModal } from '../components/whats-new-modal.js';
+import { newsSince, latestNews } from './whats-new.js';
+import { WHATS_NEW } from './whats-new-entries.js';
+import { isTyping } from './stop-all-key.js';
 import { maybeShowHevcGuidance } from './hevc-detect.js';
 import { describeVideoCodec, hasRealVideoStream, isAudioPath, playedSeconds, NO_FRAMES_GRACE_SEC } from './video-load-check.js';
 import { initTheme } from './theme-manager.js';
@@ -95,6 +99,7 @@ import {
 import { libraryPlayRequest } from './library-play-options.js';
 import { setDisabled } from './disabled-videos.js';
 import { isFavourite, toggleFavourite } from './favourites.js';
+import { pickPlaylist } from './playlist-picker.js';
 import { showDisabledVideosDialog } from '../components/disabled-videos-dialog.js';
 import { planFollowAdds, planCategoryUnassign } from './playlist-follow.js';
 import { stopBtSyncTest, isBtSyncTestRunning } from '../components/bt-sync-test-dialog.js';
@@ -112,6 +117,7 @@ import {
 import { HandyHdspSync } from './handy-hdsp-sync.js';
 import { OrgasmSwitch } from './orgasm-switch.js';
 import { engageHandyFinisher, releaseHandyFinisher } from './orgasm-handy-engage.js';
+import { engageAutoblowPattern, releaseAutoblowPattern } from './autoblow-pattern.js';
 import { resolveOrgasmPlan, parseFinisherActions, collectOrgasmScriptPaths, describeOrgasmEntry } from './orgasm-plan.js';
 import { edgeHoldAction } from './pattern-source.js';
 // The one pattern choice of Gap Filler, X and Z (pattern settings
@@ -163,6 +169,8 @@ import { StartupConnections, deviceList } from './startup-connections.js';
 /** Default opacity (percent) for the inline TL/HM overlays. */
 /** How often a shown Web Remote session is checked against the backend (DESIGN.md §2.16). */
 const REMOTE_LIVENESS_MS = 10000;
+/** Up Next "Close the player": the wait after a video's end before the player closes (Play All's next load comes first). */
+const CLOSE_AT_END_MS = 1200;
 /** The device gate's owner while Stop all holds a source that kept playing (DESIGN.md §2.15). */
 const STOP_ALL_HOLD_OWNER = 'stop-all-hold';
 const INLINE_VIZ_OPACITY_DEFAULT = 80;
@@ -612,6 +620,8 @@ class App {
       // Any library-display setting that changes WHAT is listed or how a
       // card is built — card heatmap, resume bars, hide-duplicates.
       // Cards are built once, so these need a re-render, not a repaint.
+      // The tag manager (forum #486).
+      onManageTags: () => this.library?._openTagManager?.(),
       onLibraryDisplayChanged: () => {
         if (this._currentView() === 'library') {
           this.library.show(this._getViewEl('library'));
@@ -647,6 +657,9 @@ class App {
       // Settings search's "Open" for a setting that lives elsewhere
       // (settings-panel.js SETTINGS_ELSEWHERE; Settings has closed itself).
       onOpenElsewhere: (id) => this._openSettingElsewhere(id),
+      // Settings > Help > What's new (Settings has closed itself).
+      hasWhatsNew: () => !!this._whatsNewForHelp(),
+      onShowWhatsNew: () => this._openWhatsNew(this._whatsNewForHelp()),
     });
 
     this.navBar = new NavBar({
@@ -942,16 +955,17 @@ class App {
     // refresh the player top-bar sync chip on every play/pause/ended
     // transition so the chip's "Ready" / "Syncing" state stays
     // honest. Cheap (one DOM dataset write).
+    // The pop-out's playback counts too (_syncLibraryPlaying, forum #479).
     this.videoPlayer.video.addEventListener('play', () => {
-      if (this.library) this.library._isVideoPlaying = true;
+      this._syncLibraryPlaying?.();
       this._updatePlayerSyncChip();
     });
     this.videoPlayer.video.addEventListener('pause', () => {
-      if (this.library) this.library._isVideoPlaying = false;
+      this._syncLibraryPlaying?.();
       this._updatePlayerSyncChip();
     });
     this.videoPlayer.video.addEventListener('ended', () => {
-      if (this.library) this.library._isVideoPlaying = false;
+      this._syncLibraryPlaying?.();
       this._updatePlayerSyncChip();
     });
     // Audience viewers follow the LOCAL video (SCOPE-audience-broadcast.md,
@@ -1423,6 +1437,8 @@ class App {
           this._registerKnownDevice('autoblow', abLabel, 'autoblow');
           this._updateDeviceIndicators();
           this._tryStartAutoblowSync();
+          // A custom Orgasm Switch route to the Autoblow can play now.
+          this._refreshOrgasmPlan?.();
         };
 
         const panelAbDisconnect = this.autoblowManager.onDisconnect;
@@ -1431,6 +1447,7 @@ class App {
           console.log('[Autoblow] Disconnected — stopping sync engine');
           if (this.autoblowSync) this.autoblowSync.stop();
           this._updateDeviceIndicators();
+          this._refreshOrgasmPlan?.();
         };
       }
 
@@ -1689,6 +1706,9 @@ class App {
       // Orgasm Switch (hold X) — wired below once the controller exists.
       this._keyboard.onOrgasmHold = (active) => this._onOrgasmHold(active);
       this._keyboard.onEdgeHold = (active) => this._onEdgeHold(active);
+      // On already: the key ends them, also with a dialog open.
+      this._keyboard.isOrgasmOn = () => !!this.orgasmSwitch?.active;
+      this._keyboard.isEdgeOn = () => !!this._edgeActive;
       // Stop all (DESIGN.md §2.15): Shift+Space.
       this._keyboard.onStopAll = () => this.stopEverything({ source: 'key' });
       // A play of this window's video lifts a Stop all hold. 'play' comes
@@ -1838,6 +1858,16 @@ class App {
           };
           Promise.resolve(this._orgasmEngagePromise).then(started, started);
         }
+        // The Autoblow (xander4367 #466): the finisher is uploaded and
+        // started on it, as on the Handy (autoblow-pattern.js). A custom
+        // plan that routes nothing to it leaves it on the video's script.
+        const autoblowPath = plan?.autoblowPath || null;
+        const autoblowContent = autoblowPath ? (this._orgasmContentCache?.get(autoblowPath) || null) : null;
+        if (this.autoblowManager?.connected && this.autoblowSync && autoblowContent && plan?.stopsAutoblow !== false) {
+          try { this._engageAutoblowForOrgasm(autoblowContent, { once: plan?.once === true }); } catch (err) {
+            console.warn('[OrgasmSwitch] Autoblow finisher engage failed:', err?.message || err);
+          }
+        }
       },
       onDeactivate: () => {
         this._setOrgasmCarryNotice?.(false);
@@ -1852,6 +1882,12 @@ class App {
           this._orgasmFinishStop = false;
           this._orgasmStoppedEngines = [];
           this._orgasmHandyEngaged = false;
+          // The Autoblow stops too, and its video script stays off.
+          if (this._autoblowPatternHolds?.orgasm) {
+            try { this._releaseAutoblowPattern('orgasm', { restore: false, now: true }); } catch (err) {
+              console.warn('[OrgasmSwitch] Autoblow stop failed:', err?.message || err);
+            }
+          }
           // "Finished" means EVERYTHING stops — including engines a custom
           // plan left running on the main script (stops*=false kinds).
           // Idempotent when already stopped by onActivate.
@@ -1889,6 +1925,7 @@ class App {
         try { this.buttplugManager?.stopSustainedOutputs?.(); } catch { /* best-effort */ }
         if (this._orgasmStoppedEngines?.includes('buttplug')) this.buttplugSync.start();
         if (this._orgasmStoppedEngines?.includes('tcode')) this.tcodeSync.start();
+        const autoblowRestore = !!this._orgasmStoppedEngines?.includes('autoblow');
         this._orgasmStoppedEngines = [];
         if (this._orgasmHandyEngaged) {
           this._orgasmHandyEngaged = false;
@@ -1917,6 +1954,14 @@ class App {
             settled();
             console.warn('[OrgasmSwitch] Handy release failed:', err?.message || err);
           });
+        }
+        // The Autoblow: stopped, and the video's script put back and started
+        // when its engine was running (or was held from starting) under X.
+        // Last and fenced, so it never keeps the other devices from theirs.
+        if (this._autoblowPatternHolds?.orgasm) {
+          try { this._releaseAutoblowPattern('orgasm', { restore: autoblowRestore }); } catch (err) {
+            console.warn('[OrgasmSwitch] Autoblow release failed:', err?.message || err);
+          }
         }
       },
     });
@@ -2153,7 +2198,8 @@ class App {
     // also gets prompted on first launch of the update, so the new locales
     // are visible to all (Nielsen #2 match between system and real world —
     // an English-OS user might still prefer another language).
-    this._promptLanguageIfApplicable();
+    // Then what changed in an update: never on top of the language question.
+    this._initWhatsNew(this._promptLanguageIfApplicable());
 
     mark('init() complete (library scan + thumbnails still in flight)');
     console.log('FunSync Player initialized');
@@ -3090,7 +3136,7 @@ class App {
       configured: !!this.orgasmSwitch?.configured,
       active: !!this.orgasmSwitch?.active,
       // The Handy is still switching to the finisher (cloud setScript).
-      starting: !!(this.orgasmSwitch?.active && this._orgasmHandyStarting),
+      starting: !!(this.orgasmSwitch?.active && (this._orgasmHandyStarting || this._orgasmAutoblowStarting)),
       mode: this.settings?.get?.('player.orgasmSwitchMode') === 'toggle' ? 'toggle' : 'hold',
     });
   }
@@ -4871,10 +4917,13 @@ class App {
     if (player.blockedByPlayback) return 'busy';
     const local = !!(this.buttplugManager?.connected || this.tcodeManager?.connected);
     const handy = !!this.handyManager?.connected;
-    if (!local && !handy) return 'no-devices';
-    if (!handy) return player.play(actions) ? 'started' : 'no-devices';
+    // The Autoblow plays it too (xander4367 #466: "Connect a device first"
+    // with an Autoblow Ultra connected), uploaded and started as the Handy's.
+    const autoblow = !!(this.autoblowManager?.connected && this.autoblowSync);
+    if (!local && !handy && !autoblow) return 'no-devices';
+    if (!handy && !autoblow) return player.play(actions) ? 'started' : 'no-devices';
     if (this._handyTestBusy()) return 'busy';
-    return this._startHandyTest(actions, { local }) ? 'started' : 'no-devices';
+    return this._startHandyTest(actions, { local, handy, autoblow }) ? 'started' : 'no-devices';
   }
 
   /** True while something else owns the Handy: a Settings Test must not take it. */
@@ -4895,7 +4944,7 @@ class App {
    * failing says so and leaves the others to play it.
    * @returns {boolean} false when there is nothing to play
    */
-  _startHandyTest(actions, { local = false } = {}) {
+  _startHandyTest(actions, { local = false, handy = true, autoblow = false } = {}) {
     const list = (Array.isArray(actions) ? actions : [])
       .filter((a) => a && Number.isFinite(a.at) && Number.isFinite(a.pos))
       .sort((a, b) => a.at - b.at);
@@ -4906,7 +4955,7 @@ class App {
       version: '1.0', inverted: false, range: 100,
       actions: list.map((a) => ({ at: Math.round(a.at - t0), pos: Math.round(a.pos) })),
     });
-    const run = { promise: null, video: null, onPlay: null };
+    const run = { promise: null, video: null, onPlay: null, handy, autoblow: false };
     this._handyTest = run;
     const isCurrent = () => this._handyTest === run;
     if (this.syncEngine?._active) {
@@ -4925,16 +4974,25 @@ class App {
     });
     // The last Test's Handy restore, still on its way, goes first.
     const prior = this._patternTestReleasePromise;
-    run.promise = (prior ? Promise.resolve(prior).catch(() => {}).then(() => (isCurrent() ? engage() : 'stale')) : engage())
-      .then((status) => {
+    const handyPart = !handy ? Promise.resolve(null)
+      : (prior ? Promise.resolve(prior).catch(() => {}).then(() => (isCurrent() ? engage() : 'stale')) : engage());
+    // The Autoblow's part (xander4367 #466): the same sample, played once
+    // from its first point and its end held, on the Autoblow's queue.
+    let autoblowPart = Promise.resolve(null);
+    if (autoblow) {
+      run.autoblow = true;
+      autoblowPart = this._engageAutoblowPattern('test', content, { once: true, stopDevice: true, logTag: 'PatternTest' }).engage;
+    }
+    run.promise = Promise.all([handyPart, autoblowPart])
+      .then(([status, abStatus]) => {
         if (!isCurrent()) return status;
-        if (status !== 'looping') {
-          showToast(t('toast.patternTestHandyFailed'), 'warn', 4000);
-          // Buttplug / T-Code still play it; with none, the run ends.
-          if (!local || !player.play(list)) player.stop();
-          return status;
-        }
-        if (!player.play(list)) player.stop();
+        const handyPlays = handy && status === 'looping';
+        const autoblowPlays = autoblow && abStatus === 'playing';
+        if (handy && !handyPlays) showToast(t('toast.patternTestHandyFailed'), 'warn', 4000);
+        if (autoblow && !autoblowPlays) showToast(t('toast.patternTestAutoblowFailed'), 'warn', 4000);
+        // The playhead, Buttplug and T-Code start when the cloud devices
+        // do; with none of them playing and nothing local, the run ends.
+        if (!(handyPlays || autoblowPlays || local) || !player.play(list)) player.stop();
         return status;
       });
     // Never while a video plays: a video started under the test ends it.
@@ -4960,7 +5018,14 @@ class App {
     if (!run) return;
     this._handyTest = null; // an engage still on its way goes stale
     if (run.video && run.onPlay) run.video.removeEventListener('play', run.onPlay);
-    if (reason === 'video-change') {
+    // The Autoblow's part: it stops and gets the video's script back when
+    // its engine was running; on a video change the new video's load sends
+    // its own. X or Z taking over inherit the put-back (_engageAutoblowPattern).
+    if (run.autoblow) {
+      const held = this._autoblowPatternHolds?.test;
+      this._releaseAutoblowPattern('test', { restore: !!held?.wasActive, now: reason === 'video-change' });
+    }
+    if (reason === 'video-change' || run.handy === false) {
       this._handyTestHeldEngine = false;
       return;
     }
@@ -5729,6 +5794,8 @@ class App {
             scriptTags: this.settings.get('library.scriptTags'),
             tagSettings: this.settings.get('library.tagSettings'),
             scriptMeta: scriptMetaMap(),
+            folderTags: this.settings.get('library.folderTags'),
+            sources: this.settings.get('library.sources'),
           });
         body = JSON.stringify({ videoTags });
       } catch (err) {
@@ -6751,7 +6818,7 @@ class App {
     if (this._btSyncTestRunning?.()) step('sync test', () => this._stopBtSyncTest?.());
     // 3. Every connected device's stop, last, so nothing above lands after it.
     if (this.handyManager?.connected) step('handy', () => { this.handyManager.hsspStop()?.catch?.(() => {}); });
-    if (this.buttplugManager?.connected) step('buttplug', () => { this.buttplugManager.stopAll()?.catch?.(() => {}); });
+    if (this.buttplugManager?.connected) step('buttplug', () => { this.buttplugManager.stopAll(`Stop all from ${source}`)?.catch?.(() => {}); });
     if (this.tcodeManager?.connected) step('tcode', () => { this.tcodeManager.stop(); });
     if (this.autoblowManager?.connected) step('autoblow', () => { this.autoblowManager.syncStop()?.catch?.(() => {}); });
     if (this.audienceBridge?.roomActive) step('audience', () => { this.audienceBridge.hsspStopAll()?.catch?.(() => {}); });
@@ -7100,6 +7167,7 @@ class App {
       buttplugDevices: (this.buttplugManager?.connected && this.buttplugManager.devices) || [],
       tcodeConnected: !!this.tcodeManager?.connected,
       handyConnected: !!this.handyManager?.connected,
+      autoblowConnected: !!this.autoblowManager?.connected,
     };
     const resolved = resolveOrgasmPlan(
       this._orgasmEntry || null,
@@ -7888,8 +7956,9 @@ class App {
    * edge loop (one broadcast plan: linear and vibrate, T-Code L0; multi-axis
    * channels and custom routes rest, e-stim stays excluded as for the
    * finisher, flywheel machines follow through the Buttplug engine's
-   * oscillate path); the Autoblow has no live path and rests; the Handy
-   * plays the tiled loop through HSSP with its own upload cache. An ending
+   * oscillate path); the Autoblow gets the tiled loop uploaded and started
+   * (xander4367 #466; it rested before); the Handy plays the tiled loop
+   * through HSSP with its own upload cache. An ending
    * (Dave, 2026-11-17) plays once and holds its end, and the Handy gets it
    * untiled.
    * @returns {boolean} false when the mode is 'stop', no pattern is chosen
@@ -7925,7 +7994,11 @@ class App {
     if (this.tcodeSync?._active) {
       this.tcodeSync.stop(); this._edgeStoppedEngines.push('tcode');
     }
-    if (this.autoblowSync?._active) {
+    // The Autoblow plays the pattern too (xander4367 #466): engaged at the
+    // end of this method, after every other device has its part. Not
+    // connected: it rests, as before.
+    const autoblowPlays = !!(this.autoblowManager?.connected && this.autoblowSync);
+    if (!autoblowPlays && this.autoblowSync?._active) {
       this._noteAutoblowForEdge?.();
       this.autoblowSync.stop(); this._edgeStoppedEngines.push('autoblow');
     }
@@ -7993,6 +8066,14 @@ class App {
           return status;
         });
     }
+    // Last, and fenced off: the Autoblow's part never keeps the local loop
+    // or the Handy from theirs. It stops at the press (same tick), so an
+    // edge never runs on through its upload.
+    if (autoblowPlays) {
+      try { this._engageAutoblowForEdge(content, { once }); } catch (err) {
+        console.warn('[EdgeHold] Autoblow pattern engage failed:', err?.message || err);
+      }
+    }
     return true;
   }
 
@@ -8016,7 +8097,8 @@ class App {
     this._edgeStoppedEngines = [];
     if (stopped.includes('buttplug')) this.buttplugSync.start();
     if (stopped.includes('tcode')) this.tcodeSync.start();
-    if (stopped.includes('autoblow')) {
+    const autoblowHeld = !!this._autoblowPatternHolds?.edge;
+    if (!autoblowHeld && stopped.includes('autoblow')) {
       this._rearmAutoblowAfterEdge?.();
       this.autoblowSync.start();
     }
@@ -8034,6 +8116,16 @@ class App {
     } else if (stopped.includes('handy') && !skipHandyResume) {
       // The Handy was not connected at the press: Edge's own resume.
       this._resumeHandyAfterEdge();
+    }
+    // The pattern was on the Autoblow: stopped, and the video's script put
+    // back (not when X takes over: X's release puts it back). Last and
+    // fenced, so it never keeps the other devices from their restore.
+    if (autoblowHeld) {
+      try {
+        this._releaseAutoblowPattern('edge', { restore: stopped.includes('autoblow'), skip: skipHandyResume });
+      } catch (err) {
+        console.warn('[EdgeHold] Autoblow pattern release failed:', err?.message || err);
+      }
     }
   }
 
@@ -8144,8 +8236,8 @@ class App {
   /**
    * True while the Orgasm Switch's finisher has `name`'s device: the kinds
    * its plan takes over (a custom plan can leave Buttplug or T-Code on the
-   * main script), and the Handy once the finisher was put on it. Never the
-   * Autoblow (X does not drive it).
+   * main script), and the Handy or the Autoblow once the finisher was put on
+   * it (xander4367 #466: the Autoblow plays it too).
    * @param {string} name 'handy' | 'buttplug' | 'tcode' | 'autoblow'
    */
   _orgasmHolds(name) {
@@ -8154,6 +8246,7 @@ class App {
     if (name === 'buttplug') return !plan || plan.stopsButtplug !== false;
     if (name === 'tcode') return !plan || plan.stopsTcode !== false;
     if (name === 'handy') return !!this._orgasmHandyEngaged;
+    if (name === 'autoblow') return !!this._autoblowPatternHolds?.orgasm;
     return false;
   }
 
@@ -8217,6 +8310,12 @@ class App {
     this._edgeActivationId = (this._edgeActivationId || 0) + 1; // an engage in flight goes stale
     this._edgeHandyEngaged = false;
     this._edgeStoppedEngines = [];
+    // The Autoblow stops; the new video's load sends its own script.
+    if (this._autoblowPatternHolds?.edge) {
+      try { this._releaseAutoblowPattern('edge', { restore: false, now: true }); } catch (err) {
+        console.warn('[EdgeHold] Autoblow stop failed:', err?.message || err);
+      }
+    }
     try { this._edgeLoop?.deactivate(); } catch { /* best-effort */ }
     this._stopAllDevicesIdle();
     try { this.buttplugManager?.stopSustainedOutputs?.(); } catch { /* best-effort */ }
@@ -8267,6 +8366,124 @@ class App {
     if (!kept || !sync || sync._active || sync.scriptReady) return;
     if (kept.loadGen !== this._videoLoadGen || kept.uploadSeq !== sync.uploadSeq) return;
     sync._scriptReady = true;
+  }
+
+  /**
+   * Every pattern step on the Autoblow (an engage or a release, for X, Z or
+   * a Settings Test) runs on this one queue, so two never interleave on the
+   * device: a release's stop can never land after the next engage's start
+   * (the Handy gets the same from `_edgeReleasePromise` and its kin).
+   * @param {() => any} step
+   * @returns {Promise<any>} the step's result
+   */
+  _autoblowPatternQueue(step) {
+    const run = Promise.resolve(this._autoblowPatternChain).catch(() => {}).then(step);
+    this._autoblowPatternChain = run.catch(() => {});
+    return run;
+  }
+
+  /**
+   * Put a pattern on the Autoblow for X ('orgasm'), Z ('edge') or a
+   * Settings Test ('test') (xander4367 #466, 2026-11-30: before, X and the
+   * Test did nothing on an Autoblow and a Z pattern only stopped it). Its
+   * engine lets go of the video (AutoblowSync.beginPatternHold), then the
+   * pattern is uploaded and started (autoblow-pattern.js) on the queue.
+   * Taken over from a hold whose release has not run yet (Z → X, X pressed
+   * again during its release), the video's engine runs again after THIS
+   * hold if it was to run after that one.
+   * @param {'orgasm'|'edge'|'test'} feature
+   * @param {string} content — the pattern's funscript JSON
+   * @param {{once?: boolean, stopDevice?: boolean, logTag?: string}} [opts]
+   * @returns {{token: object, engage: Promise<string>}}
+   */
+  _engageAutoblowPattern(feature, content, { once = false, stopDevice = true, logTag = 'OrgasmSwitch' } = {}) {
+    const sync = this.autoblowSync;
+    const holds = (this._autoblowPatternHolds ||= { orgasm: null, edge: null, test: null });
+    const prev = sync.patternOwner;
+    const token = sync.beginPatternHold({ stopDevice });
+    if (prev && (prev.videoWanted ?? prev.wasActive)) token.wasActive = true;
+    holds[feature] = token;
+    const isCurrent = () => holds[feature] === token;
+    const engage = this._autoblowPatternQueue(() => engageAutoblowPattern({
+      autoblowSync: sync,
+      autoblowManager: this.autoblowManager,
+      content,
+      cutoff: this._cutoffFromSettings('autoblow'),
+      once,
+      isCurrent,
+      logTag,
+    }));
+    engage.then((status) => {
+      if (!isCurrent() || (status !== 'failed' && status !== 'error')) return;
+      // A Settings Test says so itself (_startHandyTest).
+      if (feature !== 'test') showToast(t('toast.autoblowPatternFailed'), 'warn', 4000);
+    });
+    return { token, engage };
+  }
+
+  /**
+   * X's finisher on the Autoblow. The video's script plays on through the
+   * upload (no dead gap, as the Handy's finisher does), and the phone says
+   * "Starting…" until the finisher plays. Not played (the upload failed):
+   * the device rests instead of running the video's script with no engine
+   * following the picture.
+   */
+  _engageAutoblowForOrgasm(content, { once = false } = {}) {
+    const { token, engage } = this._engageAutoblowPattern('orgasm', content, { once, stopDevice: false, logTag: 'OrgasmSwitch' });
+    if (!Array.isArray(this._orgasmStoppedEngines)) this._orgasmStoppedEngines = [];
+    if (token.wasActive && !this._orgasmStoppedEngines.includes('autoblow')) this._orgasmStoppedEngines.push('autoblow');
+    this._orgasmAutoblowStarting = true;
+    this._pushRemoteOrgasmState?.();
+    engage.then((status) => {
+      if (this._autoblowPatternHolds?.orgasm !== token) return;
+      this._orgasmAutoblowStarting = false;
+      this._pushRemoteOrgasmState?.();
+      if (status === 'failed' || status === 'error') {
+        this._autoblowPatternQueue(() => this.autoblowManager?.syncStop?.());
+      }
+    });
+  }
+
+  /** Z's pattern on the Autoblow; it stops at the press (an edge never runs on). */
+  _engageAutoblowForEdge(content, { once = false } = {}) {
+    const { token } = this._engageAutoblowPattern('edge', content, { once, stopDevice: true, logTag: 'EdgeHold' });
+    if (!Array.isArray(this._edgeStoppedEngines)) this._edgeStoppedEngines = [];
+    if (token.wasActive && !this._edgeStoppedEngines.includes('autoblow')) this._edgeStoppedEngines.push('autoblow');
+  }
+
+  /**
+   * End X's, Z's or a Settings Test's pattern on the Autoblow: on the queue,
+   * once its engage has settled, the device stops and (with `restore`) the
+   * video's script goes back up and its engine starts at the current time
+   * (on a paused video it waits for 'playing'). `skip`: X takes over from Z
+   * and puts the script back at its own release. `now`: the hold ends at
+   * once with nothing put back (a video change, a finish), so the new
+   * video's upload goes straight out.
+   * @param {'orgasm'|'edge'|'test'} feature
+   * @param {{restore?: boolean, skip?: boolean, now?: boolean}} [opts]
+   * @returns {Promise<boolean>|null} null when that feature held nothing
+   */
+  _releaseAutoblowPattern(feature, { restore = false, skip = false, now = false } = {}) {
+    const holds = this._autoblowPatternHolds;
+    const token = holds?.[feature];
+    if (!token) return null;
+    holds[feature] = null;
+    if (feature === 'orgasm') this._orgasmAutoblowStarting = false;
+    // What the next hold inherits if it takes the device before this
+    // release runs (_engageAutoblowPattern).
+    token.videoWanted = !!restore && !now;
+    const sync = this.autoblowSync;
+    if (now) sync.endPatternHold(token, { restore: false });
+    const logTag = feature === 'edge' ? 'EdgeHold' : feature === 'test' ? 'PatternTest' : 'OrgasmSwitch';
+    const putBack = !!restore && !skip && !now;
+    return this._autoblowPatternQueue(async () => {
+      const back = await releaseAutoblowPattern({
+        autoblowSync: sync, autoblowManager: this.autoblowManager, token, restore: putBack, logTag,
+      });
+      // Started here; app.js's gate holds it if X or Z has the devices again.
+      if (back && putBack && !sync._active && !sync.patternOwner) sync.start();
+      return back;
+    });
   }
 
   /**
@@ -9799,6 +10016,9 @@ class App {
         // Re-anchor the queue panel below the (now-rendered) filter/sort bar
         // if it's open (e.g. returning to library from the player).
         if (this.queuePanel?.visible) this._positionQueuePanelForView();
+        // What's new, if it is still waiting for a quiet moment.
+        this._libraryShown = true;
+        this._maybeShowWhatsNew?.();
       });
       return;
     } else if (viewId === 'playlists') {
@@ -9919,6 +10139,125 @@ class App {
     if (locale) {
       const langName = LOCALE_LABELS[locale] || locale;
       showToast(t('i18n.switched', { language: langName }), 'success', 2000);
+    }
+  }
+
+  // --- What's new after an update (notes/features/SCOPE-whats-new.md) ---
+
+  /**
+   * Work out the news to show, once the language question has closed (it
+   * opens on every launch until a language is picked), so the two never stack
+   * and the news is in the language just picked. Nothing to show, or turned
+   * off: this version counts as seen, so turning it back on later brings up
+   * no old news.
+   * @param {Promise<void>} languageAsked settles when that question is over
+   */
+  async _initWhatsNew(languageAsked) {
+    try {
+      await languageAsked;
+    } catch (err) {
+      console.warn('[WhatsNew] the language question failed:', err?.message || err);
+    }
+    try {
+      this._whatsNewState = (await window.funsync.whatsNewGet?.()) || null;
+    } catch (err) {
+      console.warn('[WhatsNew] state not read:', err?.message || err);
+    }
+    if (!this._whatsNewState?.pending) return;
+    const { version, lastSeen, changed } = this._whatsNewState;
+    this._whatsNewNews = newsSince({
+      entries: WHATS_NEW, version, lastSeen, changed, platform: window.funsync.platform,
+    });
+    if (!this._whatsNewNews) {
+      await this._markWhatsNewSeen();
+      return;
+    }
+    await this._maybeShowWhatsNew();
+  }
+
+  /**
+   * Open the waiting news if this is a quiet moment in the Library; otherwise
+   * it waits for the next time the Library opens, or the next launch. No
+   * polling: called from _initWhatsNew and each time the Library is shown.
+   */
+  async _maybeShowWhatsNew() {
+    if (!this._whatsNewNews || !this._libraryShown || this._whatsNewOpen) return;
+    if (this.settings?.get?.('player.showWhatsNew') === false) {
+      await this._markWhatsNewSeen();
+      return;
+    }
+    const why = this._whatsNewWaitsFor();
+    if (why) {
+      console.log(`[WhatsNew] waiting: ${why}`);
+      return;
+    }
+    await this._openWhatsNew(this._whatsNewNews);
+  }
+
+  /**
+   * What keeps What's new from opening now, or null. It never opens over
+   * another dialog or someone typing, or while anything plays or can drive a
+   * device, wherever that is. Not `_handyTestBusy()`: that one decides
+   * whether a Test may run, and covers less.
+   * @returns {string|null} for the log
+   */
+  _whatsNewWaitsFor() {
+    if (this._currentView() !== 'library') return 'another view';
+    if (document.fullscreenElement) return 'fullscreen';
+    if (document.querySelector('.modal-overlay')) return 'a dialog';
+    if (this.connectionPanel?._visible || this.eroscriptsPanel?._visible) return 'a panel';
+    if (isTyping(document.activeElement)) return 'typing';
+    if (this.scriptEditor?.isOpen) return 'the script editor';
+    if (this.videoPlayer?.video?.paused === false) return 'a video';
+    if (this._playerWindowActive) return 'the player window';
+    if (this._remoteActive || this._vrPlayerRef || this.sessionTracker?.getSession?.()) return 'a phone or headset';
+    if (this.scriptPlayer?.active) return 'the script player';
+    if (this.orgasmSwitch?.active || this._edgeActive || this._edgePatternOn) return 'X or Z';
+    if (this._fillerTest?.running || this._handyTest || this._btSyncTestRunning?.()) return 'a test';
+    if (this.audienceBridge?.roomActive) return 'an Audience room';
+    return null;
+  }
+
+  /** The news Settings > Help opens: what is still waiting, else the newest release's. */
+  _whatsNewForHelp() {
+    if (this._whatsNewNews) return this._whatsNewNews;
+    const version = this._whatsNewState?.version;
+    return version
+      ? latestNews({ entries: WHATS_NEW, version, platform: window.funsync.platform })
+      : null;
+  }
+
+  /**
+   * Show the news. Any way out of the dialog counts as seen; quitting with it
+   * open does not, so it opens again next time.
+   */
+  async _openWhatsNew(news) {
+    if (!news || this._whatsNewOpen) return;
+    this._whatsNewOpen = true;
+    let next = null;
+    try {
+      next = await openWhatsNewModal({
+        news,
+        showAfterUpdates: this.settings.get('player.showWhatsNew') !== false,
+        onShowAfterUpdates: (on) => this.settings.set('player.showWhatsNew', on),
+        onOpenNotes: (url) => window.funsync.openExternal(url),
+        canOpen: (id) => SETTINGS_ELSEWHERE.some((e) => e.id === id && e.open),
+      });
+    } finally {
+      this._whatsNewOpen = false;
+    }
+    await this._markWhatsNewSeen();
+    if (next?.open) this._openSettingElsewhere(next.open);
+  }
+
+  async _markWhatsNewSeen() {
+    this._whatsNewNews = null;
+    if (!this._whatsNewState?.pending) return;
+    this._whatsNewState.pending = false;
+    try {
+      await window.funsync.whatsNewSeen?.();
+    } catch (err) {
+      console.warn('[WhatsNew] not saved as seen:', err?.message || err);
     }
   }
 
@@ -10243,8 +10582,48 @@ class App {
     const advancedRecently = this._lastUpNextAdvanceAt
       && (Date.now() - this._lastUpNextAdvanceAt) < 1000;
     const upNextDriving = advancedRecently
-      || (this.upNextEngine?.visible && this.upNextEngine?.mode !== 'off');
+      || (this.upNextEngine?.visible && this.upNextEngine?.mode === 'auto');
     if (!upNextDriving) this._advanceQueueOnEnded();
+    // Up Next "Close the player" (lr_x3, forum #464): the pop-out closes.
+    this._closePlayerAtEnd();
+  }
+
+  /**
+   * Up Next's "Close the player" (lr_x3, forum #464: "when the video reaches
+   * the end the video window would close and I'm back in the library
+   * window"): at a video's natural end, back to where it was opened from, as
+   * the player's Back (the library, or Playlists / Categories), or, played in
+   * the pop-out window, that window closes (the main window is already there).
+   *
+   * Not when something else carries on or wants the player: Play All or
+   * your queue loading its next video (a new load, `_videoLoadGen`), the
+   * script editor open, the video played or seeked again in the meantime,
+   * the player already left. Looping (Shift+L, A-B) never ends. A short wait
+   * first, so the queue's own end handler has loaded its next video by then.
+   * Leaving the player stops the devices, exits fullscreen, and an ended
+   * video never opens the mini player (shouldEnterMiniplayer).
+   */
+  _closePlayerAtEnd() {
+    if ((this.settings?.get?.('player.upNext') || {}).mode !== 'close') return;
+    const gen = this._videoLoadGen;
+    const popout = !!this._playerWindowActive;
+    clearTimeout(this._closeAtEndTimer);
+    this._closeAtEndTimer = setTimeout(() => {
+      this._closeAtEndTimer = null;
+      if ((this.settings?.get?.('player.upNext') || {}).mode !== 'close') return;
+      if (this._videoLoadGen !== gen) return;               // Play All / the queue went on
+      if (this.scriptEditor?.isOpen) return;                // editing: stay
+      if (popout) {
+        if (!this._playerWindowActive || !this._playerWinProxy?.paused) return;
+        window.funsync?.playerPopoutClose?.();
+        return;
+      }
+      if (this._playerWindowActive || this._currentView?.() !== 'player') return;
+      const v = this.videoPlayer?.video;
+      if (!v || !v.ended) return;                           // played or seeked again
+      if (this._navStack?.length > 1) this._navigateBack();
+      else this._navigateTo('library');
+    }, CLOSE_AT_END_MS);
   }
 
   /** Relay an Up Next card interaction from the pop-out to the one engine. */
@@ -10743,7 +11122,14 @@ class App {
     if (!vid.paused) vid.pause(); // pop-out becomes the audio + clock source
     if (this._miniActive) this._clearMiniplayer(); // no redundant corner overlay
 
-    if (!this._playerWinProxy) this._playerWinProxy = new RemotePlaybackProxy();
+    if (!this._playerWinProxy) {
+      this._playerWinProxy = new RemotePlaybackProxy();
+      // The window's play / pause / end reach the library too (forum #479):
+      // its hover previews and thumbnail fallback wait while it plays.
+      for (const type of ['playing', 'pause', 'ended']) {
+        this._playerWinProxy.addEventListener(type, () => this._syncLibraryPlaying?.());
+      }
+    }
     this._playerWinProxy.reset();
     // A seek or rate a key asked of the previous clip means nothing here.
     this._popoutSeekAsked = null;
@@ -10795,6 +11181,7 @@ class App {
     if (this.upNextEngine) this.upNextEngine.player = proxyPlayer;
 
     this._playerWindowActive = true;
+    this._syncLibraryPlaying?.();
     // Main window goes back to where the player was opened from (the
     // library, or Playlists / Categories) so it stays browseable (deaf
     // #189). It always went to the library, so after a round trip Back from
@@ -10811,6 +11198,25 @@ class App {
    * of the web-remote disconnect: stop engines, rebind to the local player,
    * resume the inline <video> at the pop-out's last position.
    */
+  /**
+   * Tell the library whether a video plays here: the inline player (mini
+   * player included) or the pop-out (forum #479). A second decode beside it,
+   * a hover preview or the hidden-<video> thumbnail fallback, made it drop
+   * frames and stall; the library holds both while this is true. Only the
+   * inline <video>'s events set it before, so a pop-out video never did.
+   * A stall in the pop-out still counts as playing (its own flag).
+   */
+  _syncLibraryPlaying() {
+    if (!this.library) return;
+    const vid = this.videoPlayer?.video;
+    const inline = !!vid && !vid.paused && !vid.ended;
+    const proxy = this._playerWindowActive ? this._playerWinProxy : null;
+    const popout = !!proxy && !(proxy.sourcePaused ?? proxy.paused);
+    const playing = inline || popout;
+    if (typeof this.library.setVideoPlaying === 'function') this.library.setVideoPlaying(playing);
+    else this.library._isVideoPlaying = playing;
+  }
+
   _deactivatePlayerWindow() {
     if (!this._playerWindowActive) return;
     const proxyMs = Math.round((this._playerWinProxy?.currentTime || 0) * 1000);
@@ -10836,6 +11242,7 @@ class App {
 
     this._playerWinProxy?.reset();
     this._playerWindowActive = false;
+    this._syncLibraryPlaying?.();
     this._emitVideoSyncOffsetRowChanged?.();   // FT-017: a paused fold-back stays in the library
     // Hand the loop flag back: the take-over gave the pop-out the inline
     // loop (V17), so a loop turned on or off over there holds here too.
@@ -13766,6 +14173,8 @@ class App {
       if (this.upNextEngine.visible && !this.upNextEngine.endOfListShown) {
         this.upNextEngine.playNext();
       }
+      // Up Next "Close the player" (lr_x3, forum #464).
+      this._closePlayerAtEnd();
     });
   }
 
@@ -18815,17 +19224,9 @@ class App {
       showToast(t('toast.addNoPath'), 'warn');
       return;
     }
-    const playlists = this.settings.getPlaylists();
-    if (playlists.length === 0) {
-      showToast(t('toast.noPlaylists'), 'info');
-      return;
-    }
-    const items = playlists.map((p) => ({
-      id: p.id,
-      label: p.name,
-      subtitle: t('library.videoCountSubtitle', { count: p.videoPaths.length }),
-    }));
-    const selectedId = await Modal.selectFromList(t('library.addToPlaylistTitle'), items);
+    // nowPath was read before asking: the video that was playing when + was
+    // pressed is the one added, even if the next one starts meanwhile.
+    const selectedId = await pickPlaylist(this.settings);
     if (selectedId) {
       this.settings.addVideoToPlaylist(selectedId, nowPath);
       const pl = this.settings.getPlaylist(selectedId);

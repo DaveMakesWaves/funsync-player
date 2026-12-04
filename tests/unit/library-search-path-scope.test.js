@@ -72,7 +72,7 @@ describe.each([
   it("'bulk 29' with the source root returns the name hits, not every file under a folder holding '29'", () => {
     const out = fuzzySearch(sandboxLibrary, 'bulk 29', { pathRoots: [SANDBOX_ROOT] });
     const nameOnly = fuzzySearch(sandboxLibrary, 'bulk 29', { searchPaths: false });
-    expect(nameOnly.length).toBe(21); // 029, 129, 229, 290-299 + in-order 2..9 like 209
+    expect(nameOnly.length).toBe(13); // 029, 129, 229, 290-299 (209 etc. went with the in-order match, 2026-11-28)
     expect(names(out)).toEqual(names(nameOnly));
   });
 
@@ -110,9 +110,12 @@ describe.each([
     expect(fuzzySearch(vids, 'big coll', { contextMap })).toHaveLength(1);
   });
 
-  it('names keep the in-order fuzzy match', () => {
+  // Names lost the in-order match on 2026-11-28 (lr_x3, forum #460) and
+  // forgive typos per word instead: library-search-typo-tolerance.test.js.
+  it('names forgive a typo but not letters scattered across words', () => {
     const vids = [{ name: 'Gamma Test.avi', path: '/v/gamma.avi' }, { name: 'Other.mp4', path: '/v/other.mp4' }];
-    expect(names(fuzzySearch(vids, 'gmt'))).toEqual(['Gamma Test.avi']);
+    expect(names(fuzzySearch(vids, 'gmt'))).toEqual([]);
+    expect(names(fuzzySearch(vids, 'gamna'))).toEqual(['Gamma Test.avi']);
   });
 });
 
@@ -159,10 +162,10 @@ describe('the REAL Library search scopes path hits to the configured sources', (
     return shown;
   }
 
-  it("typing 'bulk 29' shows the 21 name hits, not 300 files under the sandbox folder", () => {
+  it("typing 'bulk 29' shows the 13 name hits, not 300 files under the sandbox folder", () => {
     const shown = runSearch('bulk 29', [{ id: 's1', name: 'Library', path: SANDBOX_ROOT, enabled: true }]);
-    expect(shown).toHaveLength(21);
-    expect(shown.every(v => /29|2\d9/.test(v.name))).toBe(true);
+    expect(shown).toHaveLength(13);
+    expect(shown.every(v => /29/.test(v.name))).toBe(true);
   });
 
   it("typing a folder name above the source ('appdata') finds nothing", () => {

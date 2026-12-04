@@ -1,0 +1,108 @@
+// Patterns on the Autoblow (Ultra and VacuGlide 2): the Orgasm Switch's
+// finisher (X), Edge Hold's "Play a pattern" (Z) and a Settings Test
+// (xander4367 #466, 2026-11-30: X and the Test did nothing on an Autoblow
+// Ultra, and a Z pattern only stopped it).
+//
+// The Autoblow plays one uploaded script from its own clock, like the
+// Handy's HSSP, so there is no live position to push: the pattern is
+// uploaded and started instead, the way the Handy's finisher is
+// (orgasm-handy-engage.js). The same shape goes up:
+//   - a loop is TILED back to back to ~10 min (tileFinisherContent), the
+//     same "device-side loop" with no loop state left on the device to undo
+//     (the API has a loop flag, PUT sync-script/loop, but the video's script
+//     would then loop too unless every release cleared it);
+//   - an ending plays once and its last position is carried on
+//     (holdFinisherEnd);
+//   - the Autoblow's output limit is baked in (clampRawScriptContent), as
+//     for its video uploads. The Autoblow has no invert.
+//
+// ORDER CONTRACT. app.js runs every engage and release for the Autoblow on
+// one queue (`_autoblowPatternQueue`), so two never interleave on the device:
+//   engage:  uploadPattern → (still current?) → syncStart(0)
+//   release: syncStop (unless the video's engine already has the device
+//            back) → endPatternHold(restore) → the caller starts the engine.
+// The upload goes on AutoblowSync's own upload chain (FT-116), so a video
+// upload asked for before it lands first, and one asked for during the hold
+// waits for the release (AutoblowSync.uploadScript).
+
+import { tileFinisherContent, holdFinisherEnd } from './orgasm-handy-engage.js';
+import { clampRawScriptContent } from './device-transform-stack.js';
+
+/**
+ * What the Autoblow is sent for a pattern: tiled (or, for an ending, its
+ * end held), then clamped to the Autoblow's output limit.
+ * @param {string} rawContent — the pattern's funscript JSON
+ * @param {{once?: boolean, cutoff?: {min: number, max: number}|null}} [opts]
+ * @returns {string}
+ */
+export function autoblowPatternContent(rawContent, { once = false, cutoff = null } = {}) {
+  return clampRawScriptContent(
+    once === true ? holdFinisherEnd(rawContent) : tileFinisherContent(rawContent),
+    cutoff ?? null,
+  );
+}
+
+/**
+ * Put a pattern on the Autoblow and start it. Returns a status for tests
+ * and the log:
+ *   'playing' — the pattern is uploaded and started
+ *   'stale'   — released before the start was sent (nothing started)
+ *   'failed'  — the upload failed or a newer upload took the device
+ *   'error'   — a step threw
+ *
+ * @param {object} deps
+ * @param {object} deps.autoblowSync — needs { uploadPattern }
+ * @param {object} deps.autoblowManager — needs { syncStart }
+ * @param {string} deps.content — the pattern's funscript JSON
+ * @param {{min: number, max: number}|null} [deps.cutoff]
+ * @param {boolean} [deps.once] — an ending: plays once, holds its end
+ * @param {() => boolean} deps.isCurrent — false once this hold was released
+ * @param {string} [deps.logTag] — 'OrgasmSwitch', 'EdgeHold' or 'PatternTest'
+ * @returns {Promise<'playing'|'stale'|'failed'|'error'>}
+ */
+export async function engageAutoblowPattern({
+  autoblowSync, autoblowManager, content, cutoff = null, once = false, isCurrent, logTag = 'OrgasmSwitch',
+}) {
+  try {
+    if (!isCurrent()) return 'stale';
+    const ok = await autoblowSync.uploadPattern(autoblowPatternContent(content, { once, cutoff }));
+    if (!isCurrent()) return 'stale';   // released during the upload
+    if (!ok) {
+      console.warn(`[${logTag}] Autoblow: the pattern upload failed`);
+      return 'failed';
+    }
+    await autoblowManager.syncStart(0);
+    console.log(`[${logTag}] Autoblow playing the ${once ? 'ending' : 'pattern'}`);
+    return 'playing';
+  } catch (e) {
+    console.warn(`[${logTag}] Autoblow pattern engage error:`, e?.message || e);
+    return 'error';
+  }
+}
+
+/**
+ * End a pattern hold on the Autoblow: stop the device, then (with
+ * `restore`) put the video's script back up. Never rejects.
+ *
+ * The stop is skipped when the video's engine already has the device back
+ * (a new video's script went up after the hold ended without a restore: a
+ * stop now would stop that video).
+ *
+ * @param {object} deps
+ * @param {object} deps.autoblowSync — needs { endPatternHold, _active, scriptReady }
+ * @param {object} deps.autoblowManager — needs { syncStop }
+ * @param {object} deps.token — the hold's token (beginPatternHold)
+ * @param {boolean} [deps.restore] — the video's engine is to run again
+ * @param {string} [deps.logTag]
+ * @returns {Promise<boolean>} true when the video's script is back up
+ */
+export async function releaseAutoblowPattern({ autoblowSync, autoblowManager, token, restore = false, logTag = 'OrgasmSwitch' }) {
+  try {
+    const videoHasIt = autoblowSync._active && autoblowSync.scriptReady && autoblowSync.patternOwner !== token;
+    if (!videoHasIt) await autoblowManager.syncStop();
+    return await autoblowSync.endPatternHold(token, { restore });
+  } catch (e) {
+    console.warn(`[${logTag}] Autoblow pattern release error:`, e?.message || e);
+    return false;
+  }
+}

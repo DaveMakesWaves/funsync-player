@@ -73,6 +73,9 @@ describe('resolveOrgasmPlan — single', () => {
     expect(plan.loopMs).toBe(2000);
     expect(plan.tcodeAxes).toEqual({ L0: MAIN });
     expect(plan.bpMode).toBe('broadcast');
+    // The Autoblow plays the same script (xander4367 #466).
+    expect(plan.autoblowPath).toBe('C:/f/main.funscript');
+    expect(plan.stopsAutoblow).toBe(true);
     expect(plan.handyPath).toBe('C:/f/main.funscript');
     expect(plan.stopsButtplug).toBe(true);
     expect(plan.stopsTcode).toBe(true);
@@ -226,11 +229,44 @@ describe('resolveOrgasmPlan — custom', () => {
     expect(plan.mode).toBe('single'); // single slot saves the hold
   });
 
-  it('unknown deviceIds (e.g. autoblow from a hand-edited config) demote with a label', () => {
-    const routes = [{ role: 'main', deviceId: 'autoblow', scriptPath: 'C:/f/main.funscript' }];
+  it('unknown deviceIds (a hand-edited config) demote with a label', () => {
+    const routes = [{ role: 'main', deviceId: 'lovense', scriptPath: 'C:/f/main.funscript' }];
     const { demotedFrom, missing } = resolveOrgasmPlan(customEntry(routes), SNAP_ALL, getActions);
     expect(demotedFrom).toBe('custom');
-    expect(missing).toEqual(['autoblow']);
+    expect(missing).toEqual(['lovense']);
+  });
+
+  // xander4367 #466 (2026-11-30): the Autoblow plays the finisher, so a
+  // route to it is a route like the Handy's. It used to be unmatchable and
+  // always demoted the whole custom plan.
+  it('an Autoblow route plays on a connected Autoblow, and only that kind stops', () => {
+    const routes = [
+      { role: 'main', deviceId: 'autoblow', scriptPath: 'C:/f/main.funscript' },
+      { role: 'axis', deviceId: 'buttplug:Hush', buttplugIndex: 3, scriptPath: 'C:/f/vibe-route.funscript' },
+    ];
+    const { plan, demotedFrom } = resolveOrgasmPlan(customEntry(routes), { ...SNAP_ALL, autoblowConnected: true }, getActions);
+    expect(demotedFrom).toBeNull();
+    expect(plan.mode).toBe('custom');
+    expect(plan.autoblowPath).toBe('C:/f/main.funscript');
+    expect(plan.stopsAutoblow).toBe(true);
+    expect(plan.handyPath).toBeNull();
+    expect(plan.stopsHandy).toBe(false);
+  });
+
+  it('an Autoblow route with the Autoblow not connected demotes, naming it', () => {
+    const routes = [{ role: 'main', deviceId: 'autoblow', scriptPath: 'C:/f/main.funscript' }];
+    const { demotedFrom, missing, plan } = resolveOrgasmPlan(customEntry(routes), SNAP_ALL, getActions);
+    expect(demotedFrom).toBe('custom');
+    expect(missing).toEqual(['The Autoblow']);
+    // The single-axis fallback still plays on it once it connects.
+    expect(plan.autoblowPath).toBe('C:/f/main.funscript');
+  });
+
+  it('a custom plan with no Autoblow route leaves the Autoblow on the video', () => {
+    const { plan } = resolveOrgasmPlan(customEntry(ROUTES), { ...SNAP_ALL, autoblowConnected: true }, getActions);
+    expect(plan.mode).toBe('custom');
+    expect(plan.autoblowPath).toBeNull();
+    expect(plan.stopsAutoblow).toBe(false);
   });
 
   it('does not mutate the routes in the entry (settings-owned objects)', () => {

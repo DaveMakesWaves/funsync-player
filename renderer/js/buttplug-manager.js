@@ -57,6 +57,34 @@ export function _describeError(err) {
   return s;
 }
 
+/**
+ * Toys whose stop command STARTS them moving: the Lovense Solace (Pro).
+ *
+ * brokenobj's check (forum #455, by private message 2026-12-02; Intiface
+ * Central 3.2.2, firmware 73): after the Devices Test (position moves only)
+ * the toy stood still, then Shift+Space, with no video and so only Stop all
+ * sent, STARTED a slow back-and-forth. In buttplug_server 12.0.2 its driver
+ * turns a stop (StopCmd, and Oscillate 0 too) into `Mply:0:20;`, and that is
+ * what moves it. Open upstream as intiface-central #258 (same toy, same
+ * symptom in other apps). So FunSync never sends this toy a stop or an
+ * Oscillate 0: it is driven by position only (ButtplugSync sends a linear
+ * device no Oscillate), and after its last position move it stands still.
+ *
+ * By name (`device.name` is the device config's name, never the user's
+ * display name) and only with a position output. Every decision about it is
+ * logged with `[Solace]` (forwarded to main.log), so a toy that still moves
+ * can be traced in the app.
+ *
+ * @param {{name?: string, canLinear?: boolean}} device a serialized device
+ * @returns {boolean}
+ */
+export function stopStartsMotion(device) {
+  return !!(device && device.canLinear && /\bsolace\b/i.test(String(device.name ?? '')));
+}
+
+/** How many of a Solace's last position moves a stop's log line lists. */
+const SOLACE_RECENT_MOVES = 3;
+
 export class ButtplugManager {
   constructor() {
     this._client = null;
@@ -71,6 +99,9 @@ export class ButtplugManager {
     // reported once rather than thousands of times. Cleared on disconnect
     // so a reconnect re-reports a still-broken device.
     this._warnedKeys = new Set();
+    // A Solace's position moves since its last stop, for the [Solace] log
+    // lines (stopStartsMotion): index -> {count, recent, held, heldBy}.
+    this._solaceMoves = new Map();
 
     // Callbacks
     this.onConnect = null;      // () => {}
@@ -139,15 +170,34 @@ export class ButtplugManager {
             info.canScalar && 'scalar',
           ].filter(Boolean).join('+') || 'NOTHING'}`
         );
+        if (stopStartsMotion(info)) {
+          this._solaceMoves.delete(device.index);
+          console.log(
+            `[Solace] "${device.name}" (index ${device.index}) connected: FunSync sends it no stop and no Oscillate 0 ` +
+            '(on Intiface 3.x its stop starts it moving: forum #455, intiface-central #258); it stands still where its ' +
+            `last position move ends. features=[${this._featureSummary(device)}] timingGap=${device.messageTimingGap ?? '?'}ms`
+          );
+        }
         if (this.onDeviceAdded) this.onDeviceAdded(info);
       });
 
       this._client.addListener('deviceremoved', (device) => {
+        if (this._isSolace(device.index)) {
+          console.log(`[Solace] "${device.name}" (index ${device.index}) removed. ${this._solaceSummary(device.index)}`);
+          this._solaceMoves.delete(device.index);
+        }
         this._devices.delete(device.index);
         if (this.onDeviceRemoved) this.onDeviceRemoved(this._serializeDevice(device));
       });
 
       this._client.addListener('disconnect', () => {
+        for (const d of this._solaceDevices()) {
+          console.warn(
+            `[Solace] the link to Intiface closed with "${d.name}" (index ${d.index}) connected: Intiface stops every ` +
+            `device when its client goes, which may start it moving. ${this._solaceSummary(d.index)}`
+          );
+        }
+        this._solaceMoves.clear();
         this._connected = false;
         this._devices.clear();
         this._warnedKeys.clear();
@@ -183,6 +233,17 @@ export class ButtplugManager {
     if (!this._client) return;
 
     this._intentionalDisconnect = true; // suppress auto-reconnect
+
+    // buttplug-js sends every device a stop before it disconnects, and
+    // Intiface stops them when the client goes: nothing here can leave the
+    // Solace out of that.
+    for (const d of this._solaceDevices()) {
+      console.warn(
+        `[Solace] disconnecting from Intiface with "${d.name}" (index ${d.index}) connected: the disconnect sends ` +
+        `every device a stop, which may start it moving. ${this._solaceSummary(d.index)}`
+      );
+    }
+    this._solaceMoves.clear();
 
     try {
       await this._client.disconnect();
@@ -264,6 +325,7 @@ export class ButtplugManager {
     try {
       const cmd = ButtplugSDK.DeviceOutput.PositionWithDuration.percent(pct, dur);
       await device.runOutput(cmd);
+      if (this._isSolace(deviceIndex)) this._noteSolaceMove(device, position, dur);
       return SENT;
     } catch (err) {
       this._warnOnce(
@@ -315,6 +377,17 @@ export class ButtplugManager {
     if (!device || !ButtplugSDK) return NOT_CONNECTED;
 
     const pct = Math.max(0, Math.min(1, speed / 100));
+
+    // Never sent by playback or a stop (a linear device gets no Oscillate);
+    // only a routing that asks for it. Logged, so a moving Solace with it in
+    // the log is explained.
+    if (this._isSolace(deviceIndex)) {
+      this._warnOnce(
+        `solace-oscillate-${deviceIndex}`,
+        `[Solace] an Oscillate command (${Math.round(pct * 100)}%) went to "${device.name}" (index ${deviceIndex}): ` +
+        'its oscillation may not stop, since its stop is the same command (forum #455)'
+      );
+    }
 
     try {
       const cmd = ButtplugSDK.DeviceOutput.Oscillate.percent(pct);
@@ -503,12 +576,17 @@ export class ButtplugManager {
   }
 
   /**
-   * Stop a specific device.
+   * Stop a specific device. A Solace gets nothing (stopStartsMotion).
    * @param {number} deviceIndex
+   * @param {string} [where] what asked, for the log
    */
-  async stopDevice(deviceIndex) {
+  async stopDevice(deviceIndex, where = 'no source given') {
     const device = this._devices.get(deviceIndex);
     if (!device) return;
+    if (this._isSolace(deviceIndex)) {
+      this._holdSolace([device], `stop (${where})`);
+      return;
+    }
 
     try {
       await device.stop();
@@ -533,6 +611,11 @@ export class ButtplugManager {
   async measureRoundTrip(deviceIndex, { count = 10, gapMs = 120, now = () => performance.now() } = {}) {
     const device = this._devices.get(deviceIndex);
     if (!device) return [];
+    // Measured with stops, and a Solace's stop starts it moving.
+    if (this._isSolace(deviceIndex)) {
+      console.log(`[Solace] Bluetooth round-trip check skipped for "${device.name}" (index ${deviceIndex}): it is measured with stop commands, which start this toy moving`);
+      return [];
+    }
     const out = [];
     for (let i = 0; i < count; i++) {
       const t0 = now();
@@ -549,9 +632,27 @@ export class ButtplugManager {
 
   /**
    * Stop all devices.
+   *
+   * With a Solace connected (stopStartsMotion), Intiface's one stop for
+   * every device would reach it too: then each OTHER device gets its own
+   * stop (stopDevice, which reports its own failure) and the Solace gets
+   * nothing.
+   *
+   * @param {string} [where] what asked (pause, Stop all (key), ...), for the log
    */
-  async stopAll() {
+  async stopAll(where = 'no source given') {
     if (!this._client || !this._connected) return;
+
+    const held = this._solaceDevices();
+    if (held.length) {
+      this._holdSolace(held, `stop all (${where})`);
+      const others = [...this._devices.values()].filter((d) => !held.includes(d));
+      if (others.length) {
+        console.log(`[Solace] stop all (${where}): every other device stopped on its own: ${others.map((d) => `"${d.name}"`).join(', ')}`);
+      }
+      await Promise.all(others.map((d) => this.stopDevice(d.index, where)));
+      return;
+    }
 
     try {
       await this._client.stopAllDevices();
@@ -583,9 +684,13 @@ export class ButtplugManager {
    * Why not `stopAll()`: that also zeroes linear, which would snap strokers
    * to 0 on every release even mid-scripted-section.
    *
+   * A Solace gets no Oscillate 0: for it that is the stop that starts it
+   * moving (stopStartsMotion), and it is driven by position only.
+   *
+   * @param {string} [where] what asked (pause, a stall, ...), for the log
    * @returns {Promise<void>}
    */
-  async stopSustainedOutputs() {
+  async stopSustainedOutputs(where = 'no source given') {
     if (!this._client || !this._connected) return;
     // Every zero of every device at once (FN-02 note, TODO triage
     // 2026-11-23): awaited one after another, a device with vibrate AND
@@ -593,15 +698,19 @@ export class ButtplugManager {
     // failed first zero skipped the rest. All are sent; the first failure
     // is still reported once they have all settled.
     const sends = [];
+    const held = [];
     for (const dev of this.devices) {
+      const solace = stopStartsMotion(dev);
+      if (solace && dev.canOscillate) held.push(this._devices.get(dev.index) || dev);
       // Deliberately NOT gated on `canLinear` being false — hardware that is
       // both (some Lovense) still needs its motor silenced while keeping its
-      // position untouched.
+      // position untouched. Except the Solace, above.
       if (dev.canVibrate) sends.push(this.sendVibrate(dev.index, 0));
-      if (dev.canOscillate) sends.push(this.sendOscillate(dev.index, 0));
+      if (dev.canOscillate && !solace) sends.push(this.sendOscillate(dev.index, 0));
       if (dev.canRotate) sends.push(this.sendRotate(dev.index, 0, true));
       if (dev.canScalar) sends.push(this.sendScalar(dev.index, 0));
     }
+    if (held.length) this._holdSolace(held, `outputs off (${where}), no Oscillate 0`);
     const results = await Promise.allSettled(sends);
     const failed = results.find((r) => r.status === 'rejected');
     if (failed) throw failed.reason;
@@ -733,6 +842,85 @@ export class ButtplugManager {
   }
 
   // --- Internal ---
+
+  // --- The Solace (stopStartsMotion): no stop, and a log line per decision ---
+
+  /** Is the connected device at `index` a Solace? */
+  _isSolace(index) {
+    const device = this._devices.get(index);
+    if (!device) return false;
+    const has = (type) => { try { return !!device.hasOutput(type); } catch { return false; } };
+    return stopStartsMotion({ name: device.name, canLinear: has('HwPositionWithDuration') || has('Position') });
+  }
+
+  /** The connected Solaces, as the client's device objects. */
+  _solaceDevices() {
+    return [...this._devices.values()].filter((d) => this._isSolace(d.index));
+  }
+
+  /** A position move reached Intiface for a Solace: counted, and the first after a stop logged. */
+  _noteSolaceMove(device, position, durMs) {
+    let s = this._solaceMoves.get(device.index);
+    if (!s) {
+      s = { count: 0, recent: [], held: true, heldBy: null };
+      this._solaceMoves.set(device.index, s);
+    }
+    const pos = Math.round(Math.max(0, Math.min(100, Number(position) || 0)));
+    if (s.held) {
+      console.log(
+        `[Solace] "${device.name}" (index ${device.index}) moving: the first position move since ` +
+        `${s.heldBy ? `the last stop (${s.heldBy})` : 'it connected'}, to ${pos}% over ${durMs} ms`
+      );
+      s.held = false;
+      s.count = 0;
+    }
+    s.count += 1;
+    s.recent.push({ pos, durMs, at: Date.now() });
+    if (s.recent.length > SOLACE_RECENT_MOVES) s.recent.shift();
+  }
+
+  /** What was last sent to a Solace, for a log line. */
+  _solaceSummary(index) {
+    const s = this._solaceMoves.get(index);
+    const last = s?.recent[s.recent.length - 1];
+    if (!last) return 'No position move sent to it since it connected.';
+    const since = s.held
+      ? `No position move since the last stop (${s.heldBy}).`
+      : `${s.count} position move(s) since the last stop.`;
+    const moves = s.recent.map((m) => `${m.pos}% over ${m.durMs} ms`).join(', ');
+    return `${since} Last ${s.recent.length}: ${moves}; the last one sent ${Date.now() - last.at} ms ago.`;
+  }
+
+  /** A stop that leaves these Solaces out: one log line each. */
+  _holdSolace(devices, what) {
+    for (const d of devices) {
+      console.log(
+        `[Solace] ${what}: nothing sent to "${d.name}" (index ${d.index}), so it stands still where its last ` +
+        `position move ends. ${this._solaceSummary(d.index)}`
+      );
+      const s = this._solaceMoves.get(d.index) || { count: 0, recent: [] };
+      s.held = true;
+      s.heldBy = what;
+      this._solaceMoves.set(d.index, s);
+    }
+  }
+
+  /** A device's features as Intiface describes them: `0:Oscillate[0-20]+HwPositionWithDuration[0-100]`. */
+  _featureSummary(device) {
+    try {
+      const out = [];
+      for (const [i, f] of device.features || []) {
+        const feat = f?._feature || {};
+        const outputs = Object.entries(feat.Output || {})
+          .map(([type, spec]) => `${type}${Array.isArray(spec?.Value) ? `[${spec.Value.join('-')}]` : ''}`)
+          .join('+');
+        out.push(`${i}:${outputs || 'no outputs'}`);
+      }
+      return out.join(', ') || 'unknown';
+    } catch {
+      return 'unknown';
+    }
+  }
 
   _attemptReconnect() {
     if (this._intentionalDisconnect) {

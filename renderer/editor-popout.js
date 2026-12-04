@@ -42,6 +42,7 @@ import { watchWcoClass } from './js/wco.js';
 import { showToast } from './js/toast.js';
 import { Modal } from './components/modal.js';
 import { layoutKey, digitKey } from './js/keyboard-layout.js';
+import { isStopAllKey } from './js/stop-all-key.js';
 import { buildResolverMap, resolvePositionKey } from './js/position-key-resolver.js';
 import {
   PatternFillDrawer, fillDrawerKeyVerdict, rangeFromBand, fillRangeKey, windowSignature,
@@ -1287,6 +1288,14 @@ let customPositionKeys = [];
 
 window.addEventListener('keydown', (e) => {
   if (!hydrated) return;
+  // Shift+Space: Stop all (DESIGN.md §2.15), as in the main window, with a
+  // dialog or the drawer open and whatever has the focus, except typing. A
+  // dialog, the drawer or a focused toolbar button kept it (2026-11-30).
+  if (isStopAllKey(e)) {
+    e.preventDefault();
+    if (!e.repeat) send(msg(STOP_ALL));
+    return;
+  }
   // A dialog in this window (Every Nth point…, the ? list) owns the keys:
   // typing 3 into Every must not place a point at 30 behind it. Its Escape
   // never reaches here (the dialog stops it on the way down).
@@ -1389,11 +1398,10 @@ window.addEventListener('keydown', (e) => {
     // to go back to the main window (verify-1, 2026-11-07; also in v0.9.2).
     // A focused button, list or field keeps its own Space.
     case ' ':
-      if (ctrl || e.altKey || e.repeat) break;
+      // Shift+Space is Stop all, above; while typing it is a space.
+      if (ctrl || e.altKey || e.shiftKey || e.repeat) break;
       if (e.target?.closest?.('button, select, input, textarea, [contenteditable="true"]')) break;
       e.preventDefault();
-      // Shift+Space: Stop all (DESIGN.md §2.15), as in the main window.
-      if (e.shiftKey) { send(msg(STOP_ALL)); break; }
       send(msg(player.paused ? VIDEO_PLAY : VIDEO_PAUSE));
       break;
     case '+': case '=':

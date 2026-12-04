@@ -35,6 +35,7 @@
 // Pure: no DOM, no fetch, no module state. Nothing is written.
 
 import { buildLibraryTagIndex, impliedTags } from './library-tag-filter.js';
+import { folderTagMap } from './folder-tags.js';
 
 /** The settings whose change changes some video's merged tags. */
 export const REMOTE_TAG_SETTING_PATHS = Object.freeze([
@@ -50,6 +51,9 @@ export const REMOTE_TAG_SETTING_PATHS = Object.freeze([
   'stash.enabled',
   // sn-tags: Stash's tag aliases and sub-tags on or off.
   'stash.useTagRules',
+  // Tags from folder names (forum #486): the switches, and the source folders they read.
+  'library.folderTags',
+  'library.sources',
 ]);
 
 /**
@@ -76,6 +80,8 @@ export function buildRemoteTagSlice(videos, stores = {}) {
     stash: stores?.stash,
     nameIds: stores?.nameIds,
     stashRules: stores?.stashRules,
+    // Tags from folder names (forum #486): the two switches over the source folders.
+    folder: folderTagMap(Array.isArray(videos) ? videos : [], stores?.sources, stores?.folderTags),
   });
   return remoteTagSliceFromIndex(index);
 }

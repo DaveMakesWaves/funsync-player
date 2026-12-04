@@ -114,7 +114,9 @@ export class UpNextEngine {
     if (typeof countdownSec === 'number' && countdownSec > 0) {
       this._countdownSec = countdownSec;
     }
-    if (this._mode === 'off') this.hide();
+    // Only 'auto' shows the card: 'off', and 'close' (close the player at the
+    // end, lr_x3 forum #464, app.js _closePlayerAtEnd) never do.
+    if (this._mode !== 'auto') this.hide();
   }
 
   setPlayContext(ctx) {
@@ -141,7 +143,7 @@ export class UpNextEngine {
    * changes. Idempotent: showing-when-already-shown is a no-op.
    */
   check() {
-    if (this._mode === 'off' || this._suppressed || this._dismissed || this._advanced) {
+    if (this._mode !== 'auto' || this._suppressed || this._dismissed || this._advanced) {
       this.hide();
       return;
     }

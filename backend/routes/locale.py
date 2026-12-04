@@ -33,13 +33,22 @@ def set_user_data_dir(path: str | None) -> None:
 async def get_locale():
     """Return the locale AND theme the desktop is currently using.
 
-    Shape: ``{"locale": "<code>", "theme": "dark"|"light"|"system"}``.
+    Shape: ``{"locale": "<code>", "theme": "dark"|"light"|"system",
+    "style": "classic"|"modern"|"holiday", "snow": bool}``.
     The theme field was added 2026-08-04 (web-remote theme mirroring,
-    SCOPE-web-remote-2.md F5) — older phone clients ignore it. Always
+    SCOPE-web-remote-2.md F5), style and snow 2026-12-03 — older phone
+    clients ignore them. Always
     returns 200; never raises. The web-remote treats any failure as
     'en' + dark.
     """
-    result = {"locale": "en", "theme": "dark"}
+    # style / snow (2026-12-03, Dave: "make the web remote reflect the theme
+    # set on desktop"): the desktop's Interface style (settings.player.uiStyle,
+    # 'classic' when never set, as the desktop reads it) and Holiday's
+    # "Falling snow" (player.holidaySnow, on unless set false).
+    # searchTags (forum #486, 2026-12-04): the desktop's "Search also finds
+    # tags" (settings.library.searchTags, off unless true), so the phone's
+    # search matches tags exactly when the desktop's does.
+    result = {"locale": "en", "theme": "dark", "style": "classic", "snow": True, "searchTags": False}
     if not _user_data_dir:
         return result
     config_path = os.path.join(_user_data_dir, "config.json")
@@ -58,6 +67,14 @@ async def get_locale():
         theme = player.get("theme")
         if theme in ("dark", "light", "system"):
             result["theme"] = theme
+        style = player.get("uiStyle")
+        if style in ("classic", "modern", "holiday"):
+            result["style"] = style
+        if player.get("holidaySnow") is False:
+            result["snow"] = False
+        library = data.get("settings", {}).get("library", {})
+        if isinstance(library, dict) and library.get("searchTags") is True:
+            result["searchTags"] = True
     except (OSError, json.JSONDecodeError, ValueError):
         pass
     return result

@@ -377,6 +377,106 @@ export function planUndo(state, undo) {
   return { ok: true, exact, changed: writes.length > 0, writes };
 }
 
+// ---------------------------------------------------------------------------
+// Many videos at once (forum #486, ZeroScripts: "Select several videos ...
+// and add or remove tags on all of them"; Dave 2026-12-04)
+// ---------------------------------------------------------------------------
+
+/**
+ * Plan one edit on many videos: the one-video planner for each path in turn,
+ * each against the maps as the paths before it left them, gathered into ONE
+ * write per map and one undo for all of them. A path whose own entry is
+ * damaged is skipped (`skipped`), never written over; a damaged MAP refuses
+ * the whole plan, as the one-video planners do.
+ *
+ * @param {{userTags?: object, hiddenTags?: object}} state the two maps as stored
+ * @param {string[]} paths
+ * @param {(state: object, path: string) => object} planOne a one-video planner
+ * @returns {{ok: boolean, reason?: string, changed: boolean, writes: object[],
+ *   undo: {bulk: object[]}|null, count: number, skipped: number}}
+ */
+export function planBulk(state, paths, planOne) {
+  for (const name of ['userTags', 'hiddenTags']) {
+    const map = state?.[name];
+    if (map !== undefined && map !== null && !isPlainObject(map)) return { ...refused('bad-store'), count: 0, skipped: 0 };
+  }
+  let user = state?.userTags;
+  let hidden = state?.hiddenTags;
+  const undos = [];
+  let skipped = 0;
+  const seen = new Set();
+  for (const path of Array.isArray(paths) ? paths : []) {
+    if (!validPath(path) || seen.has(path)) continue;
+    seen.add(path);
+    const plan = planOne({ userTags: user, hiddenTags: hidden }, path);
+    if (!plan || !plan.ok) {
+      if (plan?.reason === 'bad-store') skipped += 1;
+      else if (plan?.reason === 'empty' || plan?.reason === 'too-long') return { ...plan, count: 0, skipped };
+      continue;
+    }
+    if (!plan.changed) continue;
+    for (const w of plan.writes) {
+      if (w.key === USER_TAGS_KEY) user = w.value;
+      else if (w.key === HIDDEN_TAGS_KEY) hidden = w.value;
+    }
+    undos.push(plan.undo);
+  }
+  const writes = [];
+  if (user !== state?.userTags) writes.push({ key: USER_TAGS_KEY, value: user });
+  if (hidden !== state?.hiddenTags) writes.push({ key: HIDDEN_TAGS_KEY, value: hidden });
+  const changed = writes.length > 0;
+  return { ok: true, changed, writes, undo: changed ? { bulk: undos } : null, count: undos.length, skipped };
+}
+
+/**
+ * Add a tag you typed to every video in `paths` (planAddTag on each): a
+ * video that already has your copy is left alone, a video it was hidden on
+ * shows it again.
+ */
+export function planBulkAddTag(state, paths, text, ctx = {}) {
+  const rules = rulesOf(ctx);
+  return planBulk(state, paths, (s, path) => planAddTag(s, path, text, { ...ctx, rules }));
+}
+
+/**
+ * Remove a tag from every video in `paths` (planRemoveTag on each): your copy
+ * goes, and where another source still gives it, it is hidden on that video.
+ * `ctxFor(path)` gives each video's own `{sources, scriptPath}` (the hide
+ * depends on them); `rules` the one rule set for all.
+ */
+export function planBulkRemoveTag(state, paths, key, { ctxFor, rules, tagSettings } = {}) {
+  const shared = rules || compileTagRules(isPlainObject(tagSettings) ? tagSettings : {});
+  return planBulk(state, paths, (s, path) => {
+    const own = typeof ctxFor === 'function' ? (ctxFor(path) || {}) : {};
+    return planRemoveTag(s, path, key, { ...own, rules: shared });
+  });
+}
+
+/**
+ * Undo a bulk plan: each video's own undo, last first, gathered into one
+ * write per map. `exact` is false when any video's lists changed since.
+ */
+export function planBulkUndo(state, undo) {
+  const list = Array.isArray(undo?.bulk) ? undo.bulk : null;
+  if (!list) return { ok: false, reason: 'no-undo', exact: false, changed: false, writes: [] };
+  let user = state?.userTags;
+  let hidden = state?.hiddenTags;
+  let exact = true;
+  for (let i = list.length - 1; i >= 0; i -= 1) {
+    const one = planUndo({ userTags: user, hiddenTags: hidden }, list[i]);
+    if (!one.ok) { exact = false; continue; }
+    if (!one.exact) exact = false;
+    for (const w of one.writes) {
+      if (w.key === USER_TAGS_KEY) user = w.value;
+      else if (w.key === HIDDEN_TAGS_KEY) hidden = w.value;
+    }
+  }
+  const writes = [];
+  if (user !== state?.userTags) writes.push({ key: USER_TAGS_KEY, value: user });
+  if (hidden !== state?.hiddenTags) writes.push({ key: HIDDEN_TAGS_KEY, value: hidden });
+  return { ok: true, exact, changed: writes.length > 0, writes };
+}
+
 /**
  * Write a plan's writes through the settings service (DataService: get/set
  * of a whole map, the way every path-keyed map is written). Re-reads nothing:

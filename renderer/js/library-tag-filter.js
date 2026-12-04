@@ -85,6 +85,7 @@ import {
   isWellFormedText, tagDisplayLabel, tagKeySet, classifyTag, parseTagKey, deslug,
 } from './video-tags.js';
 import { recordWithScriptPath } from './script-tags.js';
+import { FOLDER_TAGS_KEY, folderTagMap } from './folder-tags.js';
 import { eroscriptsRecordForTags } from './video-options-model.js';
 import {
   stashTagRecords, nameIdentities, stashTagRuleSet, tagRuleSetStamp, sameTagRuleSet,
@@ -100,10 +101,12 @@ export const STASH_TAG_RULES_KEY = 'stash.useTagRules';
 export const TAG_DATA_KEYS = Object.freeze([
   'library.userTags', 'library.hiddenTags', 'library.scriptTags', 'library.tagSettings', STASH_ENABLED_KEY,
   STASH_TAG_RULES_KEY,
+  // Tags from folder names (forum #486): the two switches and the source folders they read.
+  FOLDER_TAGS_KEY, 'library.sources',
 ]);
 
-/** The Source facet, in its display order: EroScripts, Stash, the script file, you. */
-export const SOURCE_FACET = Object.freeze(['eroscripts', 'stash', 'funscript', 'user']);
+/** The Source facet, in its display order: EroScripts, Stash, the script file, you, folder names. */
+export const SOURCE_FACET = Object.freeze(['eroscripts', 'stash', 'funscript', 'user', 'folder']);
 
 /** The tag facets in the filter, in display order (the engine's). */
 export const TAG_FILTER_FACETS = FACETS;
@@ -152,9 +155,23 @@ function sendableTag(tag) {
   return tag;
 }
 
+/**
+ * How the picks combine (forum #486, ZeroScripts; Dave 2026-12-04: "All / Any",
+ * All the default). Every pick of the Tags section counts: tags, Category and
+ * Tags from. `all`: every pick holds, except the length buckets, where one is
+ * enough (a video has one length). `any`: one pick is enough. Exclusions
+ * drop a video in both.
+ */
+export const TAG_FILTER_MODES = Object.freeze(['all', 'any']);
+
+/** The filter's mode, 'all' unless it says 'any'. */
+export function tagFilterMode(state) {
+  return state && state.mode === 'any' ? 'any' : 'all';
+}
+
 /** A filter that filters nothing. Session-only: never stored. */
 export function emptyTagFilter() {
-  return { include: [], exclude: [], categories: [], sources: [] };
+  return { include: [], exclude: [], categories: [], sources: [], mode: 'all' };
 }
 
 function list(value) {
@@ -187,19 +204,49 @@ export function applyTagFilter(videos, state, { index, categoriesOf } = {}) {
   if (!Array.isArray(videos)) return [];
   if (!tagFilterActive(state)) return videos.slice();
   const tags = index instanceof Map ? index : new Map();
-  let out = filterByTags(videos, { include: list(state.include), exclude: list(state.exclude), mode: 'facets' }, keySetsFor(tags));
-  const categories = new Set(list(state.categories));
-  if (categories.size > 0) {
-    const read = typeof categoriesOf === 'function' ? categoriesOf : () => [];
+  const sets = keySetsFor(tags);
+  const include = list(state.include);
+  const exclude = list(state.exclude);
+  const categories = [...new Set(list(state.categories))];
+  const sources = [...new Set(list(state.sources))];
+  const read = typeof categoriesOf === 'function' ? categoriesOf : () => [];
+  const categoryIds = (v) => {
+    let ids;
+    try { ids = read(v.path); } catch { ids = []; }
+    return new Set(list(ids));
+  };
+  const sourcesOf = (v) => {
+    const have = new Set();
+    for (const tag of list(tags.get(v.path))) for (const s of list(tag?.sources)) have.add(s);
+    return have;
+  };
+
+  if (tagFilterMode(state) === 'any') {
+    // One pick is enough: a picked tag, a picked category or tags from a
+    // picked source. An excluded tag still drops the video.
+    const kept = exclude.length ? filterByTags(videos, { exclude }, sets) : videos.slice();
+    // Only exclusions: nothing to match, everything not excluded stays.
+    if (!include.length && !categories.length && !sources.length) return kept;
+    const tagHits = include.length ? new Set(filterByTags(kept, { include, mode: 'any' }, sets)) : null;
+    return kept.filter((v) => (tagHits !== null && tagHits.has(v))
+      || (categories.length > 0 && categories.some((id) => categoryIds(v).has(id)))
+      || (sources.length > 0 && sources.some((s) => sourcesOf(v).has(s))));
+  }
+
+  // All: every picked tag (the length buckets OR: filterByTags 'facets'),
+  // every picked category, tags from every picked source.
+  let out = filterByTags(videos, { include, exclude, mode: 'facets' }, sets);
+  if (categories.length > 0) {
     out = out.filter((v) => {
-      let ids;
-      try { ids = read(v.path); } catch { ids = []; }
-      return list(ids).some((id) => categories.has(id));
+      const ids = categoryIds(v);
+      return categories.every((id) => ids.has(id));
     });
   }
-  const sources = new Set(list(state.sources));
-  if (sources.size > 0) {
-    out = out.filter((v) => list(tags.get(v.path)).some((tag) => list(tag.sources).some((s) => sources.has(s))));
+  if (sources.length > 0) {
+    out = out.filter((v) => {
+      const have = sourcesOf(v);
+      return sources.every((s) => have.has(s));
+    });
   }
   return out;
 }
@@ -540,9 +587,11 @@ function addImpliedParents(index, counts, graph, rules, hiddenTags) {
  *   sub-tags, and `subTags` says how many sub-tags it has
  */
 export function buildLibraryTagIndex({
-  videos, userTags, hiddenTags, scriptTags, tagSettings, scriptMeta, stash, nameIds, stashRules, rules,
+  videos, userTags, hiddenTags, scriptTags, tagSettings, scriptMeta, stash, nameIds, stashRules, rules, folder,
 } = {}) {
   const user = isPlainObject(userTags) ? userTags : {};
+  // Tags from folder names (folder-tags.js folderTagMap; empty while both switches are off).
+  const folders = isPlainObject(folder) ? folder : {};
   const records = isPlainObject(scriptTags) ? scriptTags : {};
   const meta = isPlainObject(scriptMeta) ? scriptMeta : {};
   const stashRecords = isPlainObject(stash) ? stash : {};
@@ -550,7 +599,7 @@ export function buildLibraryTagIndex({
   const settings = isPlainObject(tagSettings) ? tagSettings : {};
   const tagRules = isPlainObject(stashRules) ? stashRules : null;
   const compiled = rules || compileTagRules(settings, tagRules ? { stash: tagRules } : undefined);
-  const picked = candidates(videos, user, records, meta, stashRecords);
+  const picked = candidates(videos, user, records, meta, stashRecords, folders);
 
   const eroscripts = {};
   for (const v of picked) {
@@ -558,7 +607,7 @@ export function buildLibraryTagIndex({
     const rec = eroscriptsRecordForTags(recordWithScriptPath(records[v.path], v.path), v.funscriptPath || null);
     if (rec) eroscripts[v.path] = rec;
   }
-  const merged = tagIndex(picked, { user, stash: stashRecords, eroscripts, funscript: meta }, {
+  const merged = tagIndex(picked, { user, stash: stashRecords, eroscripts, funscript: meta, folder: folders }, {
     rules: compiled,
     nameIds: ids,
     hidden: isPlainObject(hiddenTags) ? hiddenTags : {},
@@ -655,14 +704,14 @@ function disambiguateLabels(counts, who) {
 
 // The videos that have a record in some source (own key in a map: a
 // prototype name is not a record).
-function candidates(videos, user, records, meta, stash = {}) {
+function candidates(videos, user, records, meta, stash = {}, folder = {}) {
   const has = (map, key) => typeof key === 'string' && key !== '' && Object.prototype.hasOwnProperty.call(map, key) && map[key] != null;
   const out = [];
   const seen = new Set();
   for (const v of list(videos)) {
     const p = v?.path;
     if (typeof p !== 'string' || !p || seen.has(p)) continue;
-    if (has(user, p) || has(records, p) || has(meta, v.funscriptPath) || has(stash, p)) {
+    if (has(user, p) || has(records, p) || has(meta, v.funscriptPath) || has(stash, p) || has(folder, p)) {
       seen.add(p);
       out.push(v);
     }
@@ -746,23 +795,38 @@ export class LibraryTagIndex {
     // sn-tags: Stash's tag aliases and sub-tags, only while both settings are on.
     const useTagRules = read(STASH_TAG_RULES_KEY) === true;
     const stashRules = this._tagRulesFor(stashData, stashVersion, stashEnabled, useTagRules);
+    // Tags from folder names (forum #486): projected again only when the
+    // switches, the source folders or the library list changed.
+    const folderTags = read(FOLDER_TAGS_KEY);
+    const sourceList = read('library.sources');
+    const folder = this._folderFor(videos, folderTags, sourceList);
     const picked = candidates(videos, isPlainObject(userTags) ? userTags : {},
-      isPlainObject(scriptTags) ? scriptTags : {}, isPlainObject(meta) ? meta : {}, stash);
+      isPlainObject(scriptTags) ? scriptTags : {}, isPlainObject(meta) ? meta : {}, stash, folder);
     const pairing = picked.map((v) => `${v.path}\u0000${v.funscriptPath || ''}`);
 
     const key = {
       userTags, hiddenTags, scriptTags, tagSettings, meta, metaVersion, videos, version: this._version, pairing,
-      stash, nameIds, stashVersion, stashEnabled, stashRules, useTagRules,
+      stash, nameIds, stashVersion, stashEnabled, stashRules, useTagRules, folder,
     };
     if (this._result && sameKey(this._key, key)) return this._result;
 
     const rules = this._rulesFor(tagSettings, stashRules);
     this._result = buildLibraryTagIndex({
-      videos: picked, userTags, hiddenTags, scriptTags, tagSettings, scriptMeta: meta, stash, nameIds, stashRules, rules,
+      videos: picked, userTags, hiddenTags, scriptTags, tagSettings, scriptMeta: meta, stash, nameIds, stashRules, rules, folder,
     });
     this._key = key;
     this.builds += 1;
     return this._result;
+  }
+
+  // The `folder` source for this list (folder-tags.js), the same map object
+  // while the library list, the switches and the source folders are.
+  _folderFor(videos, switches, sources) {
+    const memo = this._folderMemo;
+    if (memo && memo.videos === videos && memo.switches === switches && memo.sources === sources) return memo.map;
+    const map = folderTagMap(videos, sources, switches);
+    this._folderMemo = { videos, switches, sources, map };
+    return map;
   }
 
   // The `stash` source for this list: projected again only when the data,
@@ -817,7 +881,7 @@ export class LibraryTagIndex {
 function sameKey(a, b) {
   if (!a || !b) return false;
   for (const k of ['userTags', 'hiddenTags', 'scriptTags', 'tagSettings', 'meta', 'metaVersion', 'videos', 'version',
-    'stash', 'nameIds', 'stashVersion', 'stashEnabled', 'stashRules', 'useTagRules']) {
+    'stash', 'nameIds', 'stashVersion', 'stashEnabled', 'stashRules', 'useTagRules', 'folder']) {
     if (a[k] !== b[k]) return false;
   }
   if (a.pairing.length !== b.pairing.length) return false;

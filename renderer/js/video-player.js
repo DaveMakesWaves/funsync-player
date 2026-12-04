@@ -5,6 +5,7 @@ import { HLS_QUALITY_CONFIG, normalizeStreamQuality, pickLevelIndex } from './st
 import { t } from './i18n.js';
 import { eventBus } from './event-bus.js';
 import { VRProjectionRenderer } from './vr-projection-renderer.js';
+import { installFullscreenEscape } from './fullscreen-escape.js';
 
 export const PLAYBACK_RATE_PRESETS = Object.freeze([0.25, 0.5, 0.75, 1, 1.25, 1.5, 1.75, 2]);
 
@@ -313,6 +314,9 @@ export class VideoPlayer {
 
     // Fullscreen
     this.btnFullscreen.addEventListener('click', () => this.toggleFullscreen());
+    // Esc in fullscreen clears the A-B loop or closes a menu first, and leaves
+    // fullscreen only when nothing took it (forum #478; fullscreen-escape.js).
+    installFullscreenEscape();
     document.addEventListener('fullscreenchange', () => {
       this._updateFullscreenButton();
       this._placeCuesForControls(); // a new video height: the cue line follows (R4-05)
@@ -1195,6 +1199,11 @@ export class VideoPlayer {
         this._startAbLoop();
       }
     }
+  }
+
+  /** True while an A or a B point is set: an Esc has a loop to clear. */
+  hasAbLoop() {
+    return this._abLoop.a !== null || this._abLoop.b !== null;
   }
 
   clearAbLoop() {

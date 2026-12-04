@@ -181,7 +181,9 @@
  * card's placeholder shimmers until its thumbnail lands. Shimmer runs only
  * while genuinely loading: data-loaded is absent/'pending'/'pending-scroll'
  * during load, 'true' on success (placeholder removed), 'failed' on a
- * broken file (static icon, no endless animation). Shared by grid + list
+ * broken file (static icon, no endless animation), 'deferred' while a
+ * video plays and only the hidden-<video> fallback could make it (static
+ * too; asked again when playback stops, forum #479). Shared by grid + list
  * (same .library__card-placeholder element). ---- */
 .library__card-placeholder {
   position: relative;
@@ -194,8 +196,8 @@
  * `background-attachment: fixed` — the gradient's positioning area becomes
  * the VIEWPORT, so every plate shows the slice of the same stripe that's
  * currently over it, instead of running its own copy of the animation. */
-.library__card:not([data-loaded="true"]):not([data-loaded="failed"]) .library__card-placeholder,
-.library__list-item:not([data-loaded="true"]):not([data-loaded="failed"]) .library__card-placeholder {
+.library__card:not([data-loaded="true"]):not([data-loaded="failed"]):not([data-loaded="deferred"]) .library__card-placeholder,
+.library__list-item:not([data-loaded="true"]):not([data-loaded="failed"]):not([data-loaded="deferred"]) .library__card-placeholder {
   opacity: 1;
   background-color: #232338;
   background-image: linear-gradient(
@@ -212,8 +214,8 @@
 
 /* Clean blocks while loading — the clapperboard icon comes back for the
  * terminal 'failed' state so broken files still show something. */
-.library__card:not([data-loaded="true"]):not([data-loaded="failed"]) .library__card-placeholder svg,
-.library__list-item:not([data-loaded="true"]):not([data-loaded="failed"]) .library__card-placeholder svg {
+.library__card:not([data-loaded="true"]):not([data-loaded="failed"]):not([data-loaded="deferred"]) .library__card-placeholder svg,
+.library__list-item:not([data-loaded="true"]):not([data-loaded="failed"]):not([data-loaded="deferred"]) .library__card-placeholder svg {
   opacity: 0;
 }
 
@@ -2362,15 +2364,42 @@
   min-width: 0;
 }
 
+/* The arrow is a button for the row's other direction (forum #477), boxed
+   so it reads as something to click on its own. */
 .library__sort-arrow {
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 26px;
+  height: 22px;
+  padding: 0 4px;
+  margin: -2px 0;
+  border: 1px solid var(--border-strong);
+  border-radius: 5px;
+  background: transparent;
   color: var(--text-secondary);
+  font: inherit;
   font-size: 12px;
   line-height: 1;
-  flex-shrink: 0;
+  cursor: pointer;
 }
 
-/* The selected row is the only one that flips on click, so it gets the
-   affordance: a stronger arrow and a pointer. */
+.library__sort-arrow:hover {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+.library__sort-arrow:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+.library__sort-arrow:disabled {
+  cursor: not-allowed;
+}
+
+/* The selected row's arrow in the accent, as its wording. */
 .library__picker-item--selected .library__sort-arrow {
   color: var(--accent);
 }
@@ -2404,6 +2433,18 @@
   max-height: min(70vh, 640px);
   overflow-y: auto;
   max-width: 340px;
+}
+/* All / Any (forum #486): one row, the label then the two choices. */
+.library__picker-options.library__tag-mode {
+  flex-direction: row;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 2px 10px;
+  margin-bottom: 8px;
+}
+.library__tag-mode-label {
+  font-size: 12px;
+  color: var(--text-secondary);
 }
 .library__tag-find {
   width: 100%;
@@ -2701,3 +2742,249 @@
   gap: 0;
 }
 .library__card--script .library__card-sub { margin-top: 1px; }
+
+/* Bulk tag editing (forum #486): the dialog Select mode's "Tags…" opens
+   (renderer/components/bulk-tags-modal.js). */
+.bulk-tags__body {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: min(480px, 80vw);
+}
+.bulk-tags__label {
+  font-size: 13px;
+  color: var(--text-secondary);
+}
+.bulk-tags__add-row {
+  display: flex;
+  gap: 8px;
+}
+.bulk-tags__input {
+  flex: 1;
+  min-width: 0;
+  min-height: 32px;
+  padding: 6px 10px;
+  border-radius: 6px;
+  border: 1px solid var(--border-strong);
+  background: var(--surface-card);
+  color: var(--text-primary);
+  font: inherit;
+  font-size: 13px;
+}
+.bulk-tags__input:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+.bulk-tags__note {
+  margin: 0;
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+.bulk-tags__heading {
+  margin: 8px 0 0;
+  font-size: 13px;
+  font-weight: 600;
+}
+.bulk-tags__list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  max-height: 50vh;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.bulk-tags__row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto auto auto auto;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 6px;
+  border-radius: 6px;
+}
+.bulk-tags__row:hover {
+  background: var(--surface-hover, var(--bg-tertiary));
+}
+.bulk-tags__name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.bulk-tags__facet,
+.bulk-tags__count,
+.bulk-tags__empty {
+  font-size: 12px;
+  color: var(--text-secondary);
+  white-space: nowrap;
+}
+.bulk-tags__empty {
+  padding: 4px 6px;
+  white-space: normal;
+}
+.bulk-tags__actions {
+  display: flex;
+  justify-content: flex-end;
+  margin-top: 8px;
+}
+
+/* Device speed in the Filters picker (forum #486). */
+.library__speedfit-show {
+  margin-top: 6px;
+}
+.library__picker-item.library__speedfit-percent {
+  gap: 8px;
+}
+.library__speedfit-percent-input {
+  width: 64px;
+  min-height: 28px;
+  padding: 2px 6px;
+  border-radius: 6px;
+  border: 1px solid var(--border-strong);
+  background: var(--surface-card);
+  color: var(--text-primary);
+  font: inherit;
+  font-size: 13px;
+}
+.library__speedfit-percent-input:disabled,
+.library__speedfit-show input:disabled + span {
+  opacity: 0.5;
+}
+.library__speedfit-hint {
+  margin: 4px 0 0;
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+
+/* The tag manager (forum #486): Filters > Tags and Settings open it
+   (renderer/components/tag-manager-modal.js). */
+.library__tag-manage {
+  margin-top: 10px;
+  align-self: flex-start;
+  background: none;
+  border: none;
+  padding: 2px 0;
+  color: var(--accent);
+  font: inherit;
+  font-size: 13px;
+  cursor: pointer;
+}
+.library__tag-manage:hover { text-decoration: underline; }
+.library__tag-manage:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.tag-manager__body {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: min(620px, 86vw);
+}
+.tag-manager__intro,
+.tag-manager__note,
+.tag-manager__empty {
+  margin: 0;
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+.tag-manager__find {
+  min-height: 32px;
+  padding: 6px 10px;
+  border-radius: 6px;
+  border: 1px solid var(--border-strong);
+  background: var(--surface-card);
+  color: var(--text-primary);
+  font: inherit;
+  font-size: 13px;
+}
+.tag-manager__find:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+.tag-manager__heading {
+  margin: 8px 0 0;
+  font-size: 13px;
+  font-weight: 600;
+}
+.tag-manager__list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  max-height: 44vh;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.tag-manager__row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto auto auto auto auto auto;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 6px;
+  border-radius: 6px;
+}
+/* The rows share ONE set of columns (subgrid), so each button sits under the
+   same button above it whatever its words; each row sized its own, and the
+   rows went out of line where one said "Remove from all" (German, manual
+   test 2026-12-04). Wider than a plain dialog: four buttons in German left
+   a tag name about 12 letters. */
+.modal-panel.tag-manager { max-width: min(920px, 94vw); }
+.tag-manager__list:has(> .tag-manager__row) {
+  display: grid;
+  grid-template-columns: minmax(8em, 1fr) auto auto auto auto auto auto;
+  column-gap: 6px;
+}
+.tag-manager__list:has(> .tag-manager__row) > * { grid-column: 1 / -1; }
+.tag-manager__list:has(> .tag-manager__row) > .tag-manager__row {
+  grid-template-columns: subgrid;
+}
+.tag-manager__alias,
+.tag-manager__hidden {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 3px 6px;
+}
+.tag-manager__row:hover,
+.tag-manager__alias:hover,
+.tag-manager__hidden:hover {
+  background: var(--surface-hover, var(--bg-tertiary));
+}
+.tag-manager__name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.tag-manager__facet,
+.tag-manager__count {
+  font-size: 12px;
+  color: var(--text-secondary);
+  white-space: nowrap;
+}
+.tag-manager__row .modal-btn,
+.tag-manager__alias .modal-btn,
+.tag-manager__hidden .modal-btn {
+  padding: 3px 8px;
+  font-size: 12px;
+}
+.tag-manager__pick {
+  width: 100%;
+  text-align: left;
+  background: none;
+  border: none;
+  border-radius: 6px;
+  padding: 5px 8px;
+  color: var(--text-primary);
+  font: inherit;
+  font-size: 13px;
+  cursor: pointer;
+}
+.tag-manager__pick:hover,
+.tag-manager__pick:focus-visible {
+  background: var(--surface-hover, var(--bg-tertiary));
+  outline: none;
+}
+.tag-manager__actions {
+  display: flex;
+  justify-content: flex-end;
+  margin-top: 8px;
+}

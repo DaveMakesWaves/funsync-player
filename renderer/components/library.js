@@ -48,6 +48,7 @@ const DELETE_REASON_KEYS = Object.freeze({
   'not-found': 'gone',
 });
 import { dedupeThumbRequest } from '../js/thumb-inflight.js';
+import { createFallbackGate } from '../js/thumb-fallback-gate.js';
 import { computeBins, queueRenderBins } from '../js/heatmap-strip.js';
 import { buildFolderIndex, descendantsOf, breadcrumbOf } from '../js/folder-index.js';
 import { canonicalPath, commonAncestorOfFiles, pathToFileURL } from '../js/path-utils.js';
@@ -58,7 +59,7 @@ import {
   resolveActiveConfig,
 } from '../js/association-shape.js';
 import { planAssociationRehome } from '../js/association-rehome.js';
-import { handMadeSlots, associationSlots } from '../js/video-options-model.js';
+import { handMadeSlots, associationSlots, eroscriptsRecordForTags } from '../js/video-options-model.js';
 import { noticeUnreadableScript } from '../js/script-access-notice.js';
 import { record, mark } from '../js/startup-timer.js';
 import { libraryPlayRequest, anyLibraryPlayOption, readLibraryPlayOptions, setLibraryPlayOption } from '../js/library-play-options.js';
@@ -67,6 +68,7 @@ import { parseTagKey, deslug } from '../js/video-tags.js';
 import {
   LibraryTagIndex, TAG_DATA_KEYS, TAG_FILTER_FACETS, SOURCE_FACET,
   emptyTagFilter, tagFilterActive, applyTagFilter, facetRows, subTagNoteText,
+  TAG_FILTER_MODES, tagFilterMode,
 } from '../js/library-tag-filter.js';
 import { scriptMetaMap, scriptMetaVersion, onScriptMetaChanged, getScriptMeta } from '../js/script-meta-store.js';
 import {
@@ -78,8 +80,14 @@ import { stashVideoView } from '../js/stash-tags.js';
 import {
   stashFieldsIndex, emptyStashFilter, stashFilterActive, stashMinStars, applyStashFilter, STASH_MAX_STARS,
 } from '../js/stash-scene-fields.js';
-import { sameNameScriptPath, sameScriptPath } from '../js/script-tags.js';
+import { sameNameScriptPath, sameScriptPath, recordWithScriptPath } from '../js/script-tags.js';
+import { FOLDER_TAGS_KEY, folderTagsOf, folderTagOptions, sourceRootsOf } from '../js/folder-tags.js';
+import {
+  FIT_DEVICES, emptySpeedFit, normalizeSpeedFit, speedFitActive, applySpeedFit, overCapShares, isOverCapRecord,
+} from '../js/device-fit.js';
+import { DEVICE_SPEEDS } from '../js/device-speed-caps.js';
 import { isFavourite, toggleFavourite } from '../js/favourites.js';
+import { pickPlaylist } from '../js/playlist-picker.js';
 import { isDisabled } from '../js/disabled-videos.js';
 import { applyDisabledMark } from './disabled-mark.js';
 import { Heart } from '../js/icons.js';
@@ -97,6 +105,10 @@ import { Heart } from '../js/icons.js';
 // H.264 case. If you raise this again, benchmark against an 8K HEVC
 // sample (`Test.mp4` is H.264 1080p — won't catch the regression).
 const MAX_CONCURRENT_THUMBNAILS = 4;
+
+// The library's sort, kept for the next start: `{ key: 'field:dir', dirs: { field: dir } }`
+// (forum #477). Absent until the user picks one.
+export const SETTING_SORT = 'library.sort';
 
 /**
  * Resolve the seek percentage for a video's thumbnail from its optional
@@ -278,7 +290,13 @@ export class Library {
     // (2026-11-26). Unassigned at every start.
     this._scriptsScope = 'unassigned';
     this._searchQuery = '';
-    this._sortKey = 'name:asc';
+    // The sort is kept across restarts, each field's direction with it (Eroto,
+    // forum #477, 2026-12-03: "I usually want to view recently added scripts
+    // when I first open the player"), as the phone remote keeps its own.
+    // Nothing saved, or something unknown: Name A-Z.
+    const savedSort = Library._readSavedSort(this._settings.get(SETTING_SORT));
+    this._sortKey = savedSort.key;
+    this._sortDirs = savedSort.dirs;
     // View mode + folder-browse persist across app restarts — searched queries
     // and filters are intentionally session-only, but layout preference isn't.
     this._viewMode = this._settings.get('library.viewMode') === 'list' ? 'list' : 'grid';
@@ -299,7 +317,13 @@ export class Library {
     this._previewCycleIndex = 0;
     this._previewGeneration = 0;
     this._previewHoverTimer = null;
-    this._isVideoPlaying = false; // set by app.js to gate preview
+    this._isVideoPlaying = false; // set by app.js (setVideoPlaying) to gate preview
+    // The hidden-<video> thumbnail fallback (forum #479): one at a time, never
+    // while a video plays, in the main window or the pop-out
+    // (thumb-fallback-gate.js). Cards it deferred are asked again when
+    // playback stops (setVideoPlaying).
+    this._fallbackGate = createFallbackGate({ isPlaying: () => this._isVideoPlaying === true });
+    this._deferredThumbs = new Set();
 
     // Right-click context menu for "Add to queue" / "Add to queue (next)".
     // Delegated on document so it catches cards across grid and list
@@ -444,6 +468,10 @@ export class Library {
     if (!this._folderPreviewsListenerAttached) {
       eventBus.on('settings:changed', ({ path }) => {
         if (path === 'library.folderPreviews' && this._videos?.length > 0) {
+          this._applyFilters();
+        }
+        // Search also finds tags (forum #486): a search on screen follows the switch.
+        if (path === 'library.searchTags' && this._searchQuery && this._videos?.length > 0) {
           this._applyFilters();
         }
       });
@@ -782,6 +810,7 @@ export class Library {
         <span class="library__selection-count">${this._escapeHtml(t('library.selectionCount', { count: 0 }))}</span>
         <button class="library__selection-action" data-action="playlist">${this._escapeHtml(t('library.addToPlaylist'))}</button>
         <button class="library__selection-action" data-action="category">${this._escapeHtml(t('library.assignCategory'))}</button>
+        <button class="library__selection-action" data-action="tags">${this._escapeHtml(t('library.bulkTagsButton'))}</button>
         <button class="library__selection-action" data-action="collection">${this._escapeHtml(t('library.addToCollection'))}</button>
         <button class="library__selection-action" data-action="script">${this._escapeHtml(t('library.assignScriptBulk'))}</button>
         <button class="library__selection-action" data-action="vrtype">${this._escapeHtml(t('library.vrType'))}</button>
@@ -917,6 +946,8 @@ export class Library {
       .addEventListener('click', () => this._bulkAddToPlaylist());
     this._container.querySelector('[data-action="category"]')
       .addEventListener('click', () => this._bulkAssignCategory());
+    this._container.querySelector('[data-action="tags"]')
+      .addEventListener('click', () => this._bulkEditTags());
     this._container.querySelector('[data-action="collection"]')
       .addEventListener('click', () => this._bulkAddToCollection());
     this._container.querySelector('[data-action="vrtype"]')
@@ -2114,7 +2145,7 @@ export class Library {
     if (items.length === 0 && this._videos && this._videos.length > 0) {
       const filtersActive = !!this._searchQuery || this._activeTab === 'unmatched' || this._activeTab === 'scripts' || (this._vrFilter && this._vrFilter !== 'all')
         || (this._mediaFilter && this._mediaFilter !== 'all')
-        || tagFilterActive(this._tagFilter) || this._stashFilterOn();
+        || tagFilterActive(this._tagFilter) || this._stashFilterOn() || speedFitActive(this._speedFit);
       const empty = document.createElement('div');
       empty.className = 'library__empty';
       const text = document.createElement('div');
@@ -2858,6 +2889,19 @@ export class Library {
       }
     }
 
+    // Tags (forum #486; Dave 2026-12-04: "Opt-in setting", off by default):
+    // each video's tag labels, the index's one label per tag, which is the
+    // label the phone's slice carries (search-context.js addTagContext).
+    if (this._settings.get('library.searchTags') === true) {
+      let index = null;
+      try { index = this._tagIndexMemo().get().index; } catch { index = null; }
+      if (index instanceof Map) {
+        for (const [videoPath, tags] of index) {
+          for (const tag of tags) add(videoPath, String(tag?.label ?? ''));
+        }
+      }
+    }
+
     return map;
   }
 
@@ -2916,7 +2960,8 @@ export class Library {
   // (`settings.stash.enabled`), sorting linked videos by Stash's rating and
   // last played (library-search.js sortVideos; no value sorts last). Kept
   // apart from the five fields every library has; turning Stash off puts a
-  // Stash sort back to Name A-Z (sorts are session-only, nothing is stored).
+  // Stash sort back to Name A-Z for the session (a saved Stash sort comes
+  // back at a start with Stash on; forum #477).
   static _STASH_SORT_OPTIONS = [
     { value: 'stashRating',     defaultDir: 'desc', isStash: true },
     { value: 'stashLastPlayed', defaultDir: 'desc', isStash: true },
@@ -2937,6 +2982,33 @@ export class Library {
   /** Is `field` one of Stash's sorts? */
   static _isStashSort(field) {
     return Library._STASH_SORT_OPTIONS.some((o) => o.value === field);
+  }
+
+  /**
+   * The saved sort (SETTING_SORT), checked: `{ key, dirs }`, `dirs` holding
+   * every field. Nothing saved, or a key this build has no row for (a
+   * hand-edited config, a field since removed): Name A-Z and `dirs` null,
+   * built from the defaults when the picker needs them.
+   */
+  static _readSavedSort(saved) {
+    const defaults = new Map(Library._allSortOptions().map((o) => [o.value, o.defaultDir]));
+    const okDir = (d) => d === 'asc' || d === 'desc';
+    const [field, dir] = String(saved?.key ?? '').split(':');
+    if (!defaults.has(field) || !okDir(dir)) return { key: 'name:asc', dirs: null };
+    const dirs = Object.fromEntries(defaults);
+    const savedDirs = saved?.dirs && typeof saved.dirs === 'object' ? saved.dirs : {};
+    for (const [f, d] of Object.entries(savedDirs)) if (defaults.has(f) && okDir(d)) dirs[f] = d;
+    dirs[field] = dir;
+    return { key: `${field}:${dir}`, dirs };
+  }
+
+  /** Keep the sort the user just chose for the next start (forum #477). */
+  _saveSort() {
+    try {
+      this._settings?.set?.(SETTING_SORT, { key: this._sortKey, dirs: { ...this._ensureSortDirs() } });
+    } catch (err) {
+      console.warn('[Library] the sort was not saved:', err?.message || err);
+    }
   }
 
   // The Tags filter shows this many rows per facet (most used first, and
@@ -3041,9 +3113,11 @@ export class Library {
         row.item.classList.toggle('library__picker-item--selected', selected);
         // Only the selected row is re-clickable to flip, so only it needs
         // to advertise that.
-        row.item.title = selected
-          ? t('library.sortSwitchTo', { order: labelFor(row.field, dir === 'asc' ? 'desc' : 'asc') })
-          : '';
+        const switchTo = t('library.sortSwitchTo', { order: labelFor(row.field, dir === 'asc' ? 'desc' : 'asc') });
+        row.item.title = selected ? switchTo : '';
+        // The arrow button is the other direction on every row (forum #477).
+        row.arrow.title = switchTo;
+        row.arrow.setAttribute('aria-label', switchTo);
       }
       labelEl.firstChild?.remove?.();
       labelEl.textContent = labelFor(curField, dirs[curField]);
@@ -3068,10 +3142,15 @@ export class Library {
       const text = document.createElement('span');
       text.className = 'library__picker-item-label';
 
-      const arrow = document.createElement('span');
+      // The arrow shows the row's direction and is a button for the other
+      // one, boxed so it reads as one (Eroto, forum #477, 2026-12-03: Avg
+      // Speed Slow-Fast took picking Fast-Slow, reopening the menu and
+      // clicking it again; "I'd like it if I could just open the menu and
+      // tap the down arrow"). A button inside the label: its click never
+      // reaches the radio, so it is not also a pick of the row.
+      const arrow = document.createElement('button');
+      arrow.type = 'button';
       arrow.className = 'library__sort-arrow';
-      // Decorative — the wording already states the direction.
-      arrow.setAttribute('aria-hidden', 'true');
 
       item.append(radio, text, arrow);
       pop.appendChild(item);
@@ -3083,7 +3162,26 @@ export class Library {
         if (!radio.checked) return;
         this._sortKey = `${opt.value}:${this._ensureSortDirs()[opt.value]}`;
         refresh();
+        this._saveSort();
         this._closePicker(pop, btn);
+        if (!this._scanning) this._applyFilters();
+      });
+
+      // This field in the other direction, in one click. Another field's
+      // arrow is a pick (the menu closes, as picking its row does); the
+      // chosen row's arrow flips it and the menu stays open, as clicking
+      // that row again does.
+      arrow.addEventListener('click', (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        if (radio.disabled || arrow.disabled) return;
+        const [curField] = this._sortParts();
+        const dirs = this._ensureSortDirs();
+        dirs[opt.value] = dirs[opt.value] === 'asc' ? 'desc' : 'asc';
+        this._sortKey = `${opt.value}:${dirs[opt.value]}`;
+        refresh();
+        this._saveSort();
+        if (curField !== opt.value) this._closePicker(pop, btn);
         if (!this._scanning) this._applyFilters();
       });
 
@@ -3107,6 +3205,7 @@ export class Library {
         dirs[opt.value] = dirs[opt.value] === 'asc' ? 'desc' : 'asc';
         this._sortKey = `${opt.value}:${dirs[opt.value]}`;
         refresh();
+        this._saveSort();
         if (!this._scanning) this._applyFilters();
       });
     };
@@ -3195,6 +3294,9 @@ export class Library {
     // Stash (the "next" lot): "Rated N stars or more" and "Organised in
     // Stash"; the section shows only while Stash is on.
     pop.appendChild(this._buildStashPickerSection());
+
+    // Device speed (forum #486): scripts a device can play, or too fast for it.
+    pop.appendChild(this._buildSpeedFitPickerSection());
 
     // Tags (P1, Round 3): facet groups with counts, a find box, Category and
     // "Tags from". Its rows are built as the picker opens, from the one tag
@@ -3324,6 +3426,197 @@ export class Library {
     return true;
   }
 
+  // --- Device speed (forum #486, ZeroScripts; Dave 2026-12-04) -----------
+  //
+  // "A filter or badge for scripts that spend more than X% of their time
+  // above a speed limit would show which device a script suits": a device,
+  // "Scripts it can play" / "Scripts too fast for it", and the share of
+  // moving time allowed over its top speed (device-fit.js). Session-only.
+
+  /** The device-speed filter's state, created on first use (never stored). */
+  _speedFitState() {
+    if (!this._speedFit) this._speedFit = emptySpeedFit();
+    return this._speedFit;
+  }
+
+  /** A device's name in the filter and its chip. */
+  _speedFitDeviceName(id) {
+    if (id === 'handy2ProOverclocked') return t('library.filterSpeedFitOverclocked', { device: DEVICE_SPEEDS.handy2Pro.label });
+    return DEVICE_SPEEDS[id]?.label || String(id);
+  }
+
+  _buildSpeedFitPickerSection() {
+    const sec = document.createElement('section');
+    sec.className = 'library__picker-section library__picker-section--speedfit';
+    sec.dataset.filter = 'speedfit';
+    const heading = document.createElement('h3');
+    heading.className = 'library__picker-section-title';
+    heading.id = 'library-filter-speedfit-title';
+    heading.textContent = t('library.filterSpeedFit');
+    sec.setAttribute('aria-labelledby', heading.id);
+    sec.appendChild(heading);
+
+    const radios = (name, aria, options, onPick) => {
+      const group = document.createElement('div');
+      group.className = 'library__picker-options';
+      group.setAttribute('role', 'radiogroup');
+      group.setAttribute('aria-label', aria);
+      for (const { value, label } of options) {
+        const lbl = document.createElement('label');
+        lbl.className = 'library__picker-item';
+        lbl.dataset.value = value;
+        const radio = document.createElement('input');
+        radio.type = 'radio';
+        radio.name = name;
+        radio.value = value;
+        radio.addEventListener('change', () => { if (radio.checked) onPick(value); });
+        const txt = document.createElement('span');
+        txt.textContent = label;
+        lbl.append(radio, txt);
+        group.appendChild(lbl);
+      }
+      return group;
+    };
+
+    sec.appendChild(radios('library-filter-speedfit-device', t('library.filterSpeedFitDeviceAria'), [
+      { value: '', label: t('library.filterSpeedFitOff') },
+      ...FIT_DEVICES.map((id) => ({ value: id, label: this._speedFitDeviceName(id) })),
+    ], (value) => this._setSpeedFit({ device: value || null })));
+
+    const show = radios('library-filter-speedfit-show', t('library.filterSpeedFitShowAria'), [
+      { value: 'fits', label: t('library.filterSpeedFitFits') },
+      { value: 'tooFast', label: t('library.filterSpeedFitTooFast') },
+    ], (value) => this._setSpeedFit({ show: value }));
+    show.classList.add('library__speedfit-show');
+    sec.appendChild(show);
+
+    const pctRow = document.createElement('label');
+    pctRow.className = 'library__picker-item library__speedfit-percent';
+    const pctText = document.createElement('span');
+    pctText.textContent = t('library.filterSpeedFitPercent');
+    const pct = document.createElement('input');
+    pct.type = 'number';
+    pct.min = '0';
+    pct.max = '100';
+    pct.step = '1';
+    pct.className = 'library__speedfit-percent-input';
+    pct.addEventListener('change', () => this._setSpeedFit({ percent: pct.value === '' ? undefined : Number(pct.value) }));
+    pctRow.append(pctText, pct);
+    sec.appendChild(pctRow);
+
+    const hint = document.createElement('p');
+    hint.className = 'library__speedfit-hint';
+    hint.textContent = t('library.filterSpeedFitHint');
+    sec.appendChild(hint);
+
+    this._syncSpeedFitPickerSection(sec);
+    return sec;
+  }
+
+  /** The section follows the state (a chip's ×, Clear filters). */
+  _syncSpeedFitPickerSection(sec = this._container?.querySelector('#library-filters-pop .library__picker-section--speedfit')) {
+    if (!sec) return;
+    const state = normalizeSpeedFit(this._speedFitState());
+    for (const radio of sec.querySelectorAll('input[name="library-filter-speedfit-device"]')) radio.checked = radio.value === (state.device || '');
+    for (const radio of sec.querySelectorAll('input[name="library-filter-speedfit-show"]')) {
+      radio.checked = radio.value === state.show;
+      radio.disabled = !state.device;
+    }
+    const pct = sec.querySelector('.library__speedfit-percent-input');
+    if (pct) {
+      if (document.activeElement !== pct || pct.value === '') pct.value = String(state.percent);
+      pct.disabled = !state.device;
+    }
+  }
+
+  /** Change the device-speed filter: the picker, chips, badge and grid follow. */
+  _setSpeedFit(patch) {
+    const before = normalizeSpeedFit(this._speedFitState());
+    const next = normalizeSpeedFit({ ...before, ...patch });
+    this._speedFit = next;
+    this._syncSpeedFitPickerSection();
+    const same = before.device === next.device && before.show === next.show && before.percent === next.percent;
+    if (same) return false;
+    this._renderFilterChips();
+    this._updateFiltersBadge();
+    if (next.device) this._ensureSpeedShares();
+    if (!this._scanning && (before.device || next.device)) this._applyFilters();
+    return true;
+  }
+
+  /**
+   * Scripts whose device-speed shares are not known yet (a cache from before
+   * the shares existed) are asked of the backend's probe once, the way the
+   * speed stats are; the grid follows as they arrive.
+   */
+  _ensureSpeedShares() {
+    if (this._speedSharesAsked) return;
+    const missing = (this._videos || []).some((v) => !v._stream && v.hasFunscript && v.funscriptPath && !isOverCapRecord(v.overCap));
+    if (!missing) return;
+    this._speedSharesAsked = true;
+    Promise.resolve(this._fetchSpeedSharesInBackground())
+      .catch(() => { /* the per-card read fills them in */ })
+      .finally(() => { this._speedSharesAsked = false; });
+  }
+
+  /**
+   * The device-speed shares (forum #486) for the scripts that have none
+   * yet: the backend's probe computes them for every registered script
+   * lacking them (routes/media.py), and this polls /speed-stats for them,
+   * every 2 s for up to 90 s, as the speed stats' own poll does. Each poll
+   * that brings some writes the cache once and, while the filter is on,
+   * re-filters the grid. Separate from the start-up poll, which stays as it
+   * was: a library cached before the shares existed asks only when the
+   * filter is used.
+   */
+  async _fetchSpeedSharesInBackground() {
+    const want = new Map();
+    for (const v of this._videos || []) {
+      if (!v._stream && v.hasFunscript && v.funscriptPath && !isOverCapRecord(v.overCap)) {
+        if (!want.has(v.funscriptPath)) want.set(v.funscriptPath, []);
+        want.get(v.funscriptPath).push(v);
+      }
+    }
+    if (!want.size || typeof window.funsync?.getSpeedStats !== 'function') return;
+    // The backend reads those scripts for their shares now (not at start-up).
+    try { await window.funsync.requestSpeedShares?.(); } catch { /* the poll still runs */ }
+    const start = performance.now();
+    while (want.size && performance.now() - start < 90000) {
+      let stats = {};
+      try { stats = (await window.funsync.getSpeedStats()) || {}; } catch { return; }
+      let arrived = false;
+      const cache = { ...(this._settings.get('library.speedStatsCache') || {}) };
+      for (const [fsPath, value] of Object.entries(stats)) {
+        const videos = want.get(fsPath);
+        if (!videos || !isOverCapRecord(value?.overCap)) continue;
+        for (const v of videos) v.overCap = value.overCap;
+        if (cache[fsPath]) cache[fsPath] = { ...cache[fsPath], overCap: value.overCap };
+        else if (value.avgSpeed != null) cache[fsPath] = { avgSpeed: value.avgSpeed, maxSpeed: value.maxSpeed, overCap: value.overCap };
+        want.delete(fsPath);
+        arrived = true;
+      }
+      if (arrived) {
+        this._settings.set('library.speedStatsCache', cache);
+        if (speedFitActive(this._speedFit) && !this._scanning && !this._openMenu && !this._videoOptionsOpen) this._applyFilters();
+      }
+      if (!want.size) break;
+      await new Promise((r) => setTimeout(r, 2000));
+    }
+  }
+
+  /** The device-speed filter's chip (one, while a device is picked). */
+  _speedFitChips() {
+    const state = normalizeSpeedFit(this._speedFitState());
+    if (!state.device) return [];
+    const device = this._speedFitDeviceName(state.device);
+    return [{
+      key: 'speed-fit',
+      label: state.show === 'tooFast'
+        ? t('library.filterChipSpeedTooFast', { device })
+        : t('library.filterChipSpeedFits', { device }),
+    }];
+  }
+
   /** The Stash filter's chips (none while Stash is off). */
   _stashChips() {
     if (!this._stashOn()) return [];
@@ -3384,7 +3677,8 @@ export class Library {
   // One chip per selected value (filter-chips.js `extra`, keyed `tag:<key>`,
   // `category:<id>`, `source:<id>`; an exclude would be `tag-not:<key>`: the
   // engine supports it, the first UI only includes). The state is
-  // session-only (Dave's answer 5) and search never matches tags (answer 4).
+  // session-only (Dave's answer 5). Search matches tags only with the opt-in
+  // "Search finds tags" (library.searchTags, forum #486; answer 4 was never).
 
   /** The Tags filter's state, created on first use (session-only, never stored). */
   _tagFilterState() {
@@ -3458,6 +3752,7 @@ export class Library {
     if (source === 'funscript') return t('library.filterTagSourceFile');
     if (source === 'user') return t('library.filterTagSourceUser');
     if (source === 'stash') return t('tags.source.stash');
+    if (source === 'folder') return t('library.filterTagSourceFolder');
     return String(source);
   }
 
@@ -3541,6 +3836,21 @@ export class Library {
     this._updateFiltersBadge?.();
   }
 
+  /**
+   * All / Any (forum #486). Session-only like the rest of the filter. The
+   * grid re-filters only when something is picked (the mode alone narrows
+   * nothing).
+   */
+  _setTagFilterMode(mode) {
+    const state = this._tagFilterState();
+    const next = mode === 'any' ? 'any' : 'all';
+    if (tagFilterMode(state) === next) return false;
+    state.mode = next;
+    if (tagFilterActive(state)) this._tagFilterChanged();
+    else this._syncTagPickerChecks();
+    return true;
+  }
+
   /** After the Tags filter changed: the chips, the badge, the picker's ticks, the grid. */
   _tagFilterChanged() {
     this._syncTagPickerChecks();
@@ -3556,6 +3866,10 @@ export class Library {
     const on = new Set(this._tagChips().map((c) => c.key));
     for (const box of sec.querySelectorAll('input[type="checkbox"][data-filter-key]')) {
       box.checked = on.has(box.dataset.filterKey);
+    }
+    const mode = tagFilterMode(this._tagFilterState());
+    for (const radio of sec.querySelectorAll('input[type="radio"][data-tag-mode]')) {
+      radio.checked = radio.dataset.tagMode === mode;
     }
   }
 
@@ -3599,6 +3913,37 @@ export class Library {
     sec.setAttribute('aria-labelledby', heading.id);
     sec.appendChild(heading);
 
+    // All / Any (forum #486; Dave 2026-12-04): how the picks combine. All,
+    // the default, is every pick (the length buckets either); Any is one.
+    const mode = document.createElement('div');
+    mode.className = 'library__picker-options library__tag-mode';
+    mode.setAttribute('role', 'radiogroup');
+    mode.setAttribute('aria-label', t('library.filterTagsMatch'));
+    const modeLabel = document.createElement('span');
+    modeLabel.className = 'library__tag-mode-label';
+    modeLabel.textContent = t('library.filterTagsMatch');
+    modeLabel.setAttribute('aria-hidden', 'true');
+    mode.appendChild(modeLabel);
+    for (const value of TAG_FILTER_MODES) {
+      const lbl = document.createElement('label');
+      lbl.className = 'library__picker-item';
+      lbl.dataset.value = value;
+      const radio = document.createElement('input');
+      radio.type = 'radio';
+      radio.name = 'library-filter-tag-mode';
+      radio.value = value;
+      radio.dataset.tagMode = value;
+      radio.checked = tagFilterMode(this._tagFilterState()) === value;
+      radio.addEventListener('change', () => {
+        if (radio.checked) this._setTagFilterMode(value);
+      });
+      const txt = document.createElement('span');
+      txt.textContent = t(value === 'any' ? 'library.filterTagsMatchAny' : 'library.filterTagsMatchAll');
+      lbl.append(radio, txt);
+      mode.appendChild(lbl);
+    }
+    sec.appendChild(mode);
+
     const find = document.createElement('input');
     find.type = 'search';
     find.className = 'library__tag-find';
@@ -3622,7 +3967,41 @@ export class Library {
     note.setAttribute('role', 'status');
     note.hidden = true;
     sec.appendChild(note);
+
+    // The tag manager (forum #486): rename, merge, group, hide everywhere.
+    const manage = document.createElement('button');
+    manage.type = 'button';
+    manage.className = 'library__tag-manage';
+    manage.textContent = t('library.tagManagerButton');
+    manage.addEventListener('click', () => this._openTagManager());
+    sec.appendChild(manage);
     return sec;
+  }
+
+  /**
+   * The tag manager (forum #486; Dave 2026-12-04): rules on how tags read,
+   * from the library's index (tag-manager-modal.js). The Filters picker
+   * closes first, so the dialog is not under it.
+   */
+  async _openTagManager() {
+    const { openTagManager } = await import('./tag-manager-modal.js');
+    // The Filters picker it may be opened from closes first: it stayed open
+    // under the dialog (manual pass, 2026-12-04).
+    const pop = this._container?.querySelector('#library-filters-pop');
+    if (pop) this._closePicker(pop, this._container.querySelector('#library-filters-btn'));
+    const result = await openTagManager({
+      settings: this._settings,
+      indexResult: () => this._tagIndexMemo().get(),
+      facetName: (facet) => this._tagFacetName(facet),
+      labelOf: (tag) => this._tagShownLabel(tag),
+    });
+    // Its opener ("Manage tags…") went with the picker, so the focus fell to
+    // <body> when it closed (manual test 2026-12-04): back to Filters.
+    const active = typeof document !== 'undefined' ? document.activeElement : null;
+    if (!active || active === document.body || !active.isConnected) {
+      this._container?.querySelector('#library-filters-btn')?.focus();
+    }
+    return result;
   }
 
   /**
@@ -3867,9 +4246,13 @@ export class Library {
       },
       // One chip per value of the Stash filter (`stash-rating`,
       // `stash-organized`), then of the Tags filter (keyed `tag:<key>`, ...).
-      extra: [...this._stashChips(), ...this._tagChips()],
+      extra: [...this._stashChips(), ...this._speedFitChips(), ...this._tagChips()],
       iconFactory: (_name, size) => icon(X, { width: size, height: size }),
       onRemove: (key) => {
+        if (key === 'speed-fit') {
+          this._setSpeedFit({ device: null });
+          return;
+        }
         if (this._isStashChipKey(key)) {
           this._setStashFilter(key === 'stash-rating' ? { minStars: 0 } : { organized: false });
           return;
@@ -3912,7 +4295,7 @@ export class Library {
     const n = countActiveFilters(
       { tab: this._activeTab, vr: this._vrFilter || 'all', media: this._mediaFilter || 'all' },
       { tab: 'all', vr: 'all', media: 'all' },
-      [...this._stashChips(), ...this._tagChips()],
+      [...this._stashChips(), ...this._speedFitChips(), ...this._tagChips()],
     );
     if (n > 0) { badge.textContent = String(n); badge.hidden = false; }
     else { badge.hidden = true; }
@@ -4710,6 +5093,40 @@ export class Library {
     return card;
   }
 
+  /**
+   * Is a video playing (app.js, on every play / pause / end of the inline
+   * player AND the pop-out's, forum #479)? It gates the hover previews and
+   * the hidden-<video> thumbnail fallback, both a second decode beside the
+   * playing video. The pop-out's playback used to leave this false (only the
+   * inline <video>'s events set it), so previews ran under a pop-out video.
+   * When playback stops, the cards the fallback deferred are asked again.
+   * @param {boolean} playing
+   */
+  setVideoPlaying(playing) {
+    const was = this._isVideoPlaying === true;
+    this._isVideoPlaying = playing === true;
+    if (this._isVideoPlaying) {
+      if (!was) {
+        this._fallbackGate?.deferWaiting();
+        this._stopPreview?.();
+      }
+      return;
+    }
+    if (was) this._retryDeferredThumbnails();
+  }
+
+  /** The cards the fallback deferred during playback, queued again (setVideoPlaying). */
+  _retryDeferredThumbnails() {
+    if (!this._deferredThumbs?.size) return;
+    this._deferredThumbs.clear();
+    const grid = this._container?.querySelector('.library__grid');
+    if (!grid) return;
+    // Cards rendered since are new elements with no mark: the next render
+    // queues them anyway. These are the ones on screen now.
+    for (const card of grid.querySelectorAll('[data-loaded="deferred"]')) card.dataset.loaded = '';
+    this._lazyLoadVisibleThumbnails(grid);
+  }
+
   // Thumbnail concurrency limiter
   _queueThumbnail(cardEl, videoPath) {
     // `top` is captured once, here, so the priority sort at dequeue time is
@@ -4799,6 +5216,14 @@ export class Library {
         dataUrl = result;
       } else {
         const capture = await this._captureVideoFrame(videoPath);
+        if (capture?.deferred) {
+          // A video is playing and only the hidden-<video> fallback could
+          // make this one (forum #479): the placeholder stays, still, and
+          // setVideoPlaying(false) asks again.
+          cardEl.dataset.loaded = 'deferred';
+          this._deferredThumbs?.add(videoPath);
+          return;
+        }
         if (capture?.noVideo) {
           // No picture to grab (an audio file): the logo tile, not the
           // black frame a blank canvas encodes to (N-05).
@@ -5132,7 +5557,20 @@ export class Library {
     }
     // Fallback — original renderer-side <video> decode. Honors a pinned
     // frame too (it previously hardcoded the 10% mark).
-    return this._captureVideoFrameViaVideoElement(videoPath, exact ? seekPct : null);
+    //
+    // Through the gate (forum #479): one at a time, and none while a video
+    // plays (the answer is then {deferred: true}: the card keeps its
+    // placeholder until playback stops). A second decode beside the playing
+    // video made it drop frames and stall.
+    const grab = () => this._captureVideoFrameViaVideoElement(videoPath, exact ? seekPct : null);
+    const frame = this._fallbackGate ? await this._fallbackGate.run(grab) : await grab();
+    // Kept on disk by main, so the next launch reads it back instead of
+    // loading the video again (fallback-thumb-cache.js). Not awaited.
+    if (frame?.dataUrl && window.funsync?.saveFallbackThumbnail) {
+      Promise.resolve(window.funsync.saveFallbackThumbnail(videoPath, { seekPct, width: 320, exact }, frame.dataUrl, frame.duration || 0))
+        .catch(() => { /* a miss next time */ });
+    }
+    return frame;
   }
 
   /**
@@ -5402,6 +5840,8 @@ export class Library {
       if (cached && cached.avgSpeed != null && cached.maxSpeed != null) {
         video.avgSpeed = cached.avgSpeed;
         video.maxSpeed = cached.maxSpeed;
+        // The device-speed shares (forum #486), when this cache has them.
+        if (isOverCapRecord(cached.overCap)) video.overCap = cached.overCap;
         hits++;
       }
     }
@@ -5521,11 +5961,14 @@ export class Library {
       for (const [fsPath, value] of Object.entries(stats || {})) {
         if (!pending.has(fsPath)) continue;
         const video = videosByFsPath.get(fsPath);
+        const shares = isOverCapRecord(value.overCap) ? value.overCap : null;
         if (video) {
           video.avgSpeed = value.avgSpeed;
           video.maxSpeed = value.maxSpeed;
+          if (shares) video.overCap = shares;
         }
-        cache[fsPath] = { avgSpeed: value.avgSpeed, maxSpeed: value.maxSpeed };
+        // The device-speed shares (forum #486) when the probe sent them.
+        cache[fsPath] = { avgSpeed: value.avgSpeed, maxSpeed: value.maxSpeed, ...(shares ? { overCap: shares } : {}) };
         pending.delete(fsPath);
         cacheDirty = true;
         arrived = true;
@@ -6180,6 +6623,8 @@ export class Library {
         const stats = computeSpeedStats(actions);
         video.avgSpeed = stats.avgSpeed;
         video.maxSpeed = stats.maxSpeed;
+        // The device-speed shares (forum #486) ride on the same parse.
+        video.overCap = overCapShares(actions);
         if (!video._heatmapBins || video._statsReadFor !== video.funscriptPath) {
           video._heatmapBins = computeBins(actions);
         }
@@ -8272,6 +8717,8 @@ export class Library {
       const disabled = (this._activeTab === 'unmatched' && isSpeed)
         || (this._activeTab === 'scripts' && radio.value !== 'name');
       radio.disabled = disabled;
+      const arrow = item.querySelector('.library__sort-arrow');
+      if (arrow) arrow.disabled = disabled;
       item.classList.toggle('library__picker-item--disabled', disabled);
     });
   }
@@ -8305,6 +8752,9 @@ export class Library {
     // The Stash filter too (its picker rows follow).
     this._stashFilter = emptyStashFilter();
     this._syncStashPickerSection?.();
+    // And the device-speed filter (forum #486).
+    this._speedFit = emptySpeedFit();
+    this._syncSpeedFitPickerSection?.();
     // Sync the search input + clear button if the panel is rendered
     const searchInput = this._container?.querySelector('.library__search-input');
     if (searchInput) searchInput.value = '';
@@ -8380,6 +8830,9 @@ export class Library {
     const stashState = this._stashFilterState();
     const stashFilterOn = this._stashFilterOn();
     const stashIndex = stashFilterOn ? this._stashFieldsIndex() : null;
+    // Device speed (forum #486): the scripts a device can play, or too fast for it.
+    const speedFitState = this._speedFitState();
+    const speedFitOn = speedFitActive(speedFitState);
 
     // Core filter pipeline, reusable per-subtree in folder-browse mode.
     const runFilters = (inputVideos) => {
@@ -8409,10 +8862,12 @@ export class Library {
       else if (this._mediaFilter === 'local') out = out.filter((v) => !v._stream);
       // Stash: before the duplicate-name collapse too (a link is per path).
       if (stashFilterOn) out = applyStashFilter(out, stashState, stashIndex);
+      if (speedFitOn) out = applySpeedFit(out, speedFitState);
       // Tags, Category, "Tags from": BEFORE the duplicate-name collapse
       // below (design (e)): tags are stored per path, so the copy dedupe
-      // would drop may be the one that has them. Search never matches tags
-      // (Dave's answer 4): nothing of the index goes into its contextMap.
+      // would drop may be the one that has them. Search matches tags only
+      // with "Search also finds tags" on (forum #486; Dave's answer 4 was
+      // "never", 2026-11-18): then the index's labels join its contextMap.
       if (tagActive) out = applyTagFilter(out, tagState, { index: tagResult.index, categoriesOf });
       if (this._searchQuery) {
         out = fuzzySearch(out, this._searchQuery, {
@@ -9749,30 +10204,72 @@ export class Library {
   }
 
   /**
-   * Ask which playlist, then add these paths in ONE write. With no playlist
-   * yet, name one first. Returns whether anything was added.
+   * Ask which playlist (or name a new one), then add these paths in ONE
+   * write. Returns whether anything was added.
    */
   async _addPathsToPlaylist(paths) {
     if (!paths?.length) return false;
-    const playlists = this._settings.getPlaylists();
-    if (playlists.length === 0) {
-      const name = await Modal.prompt(t('library.createPlaylistFirstTitle'), t('library.createPlaylistFirstLabel'));
-      if (!name) return false;
-      const pl = await this._settings.addPlaylist(name);
-      this._settings.addVideosToPlaylist(pl.id, paths);
-      return true;
-    }
-    const items = playlists.map((pl) => ({
-      id: pl.id,
-      label: pl.name,
-      subtitle: t('library.videoCountSubtitle', { count: pl.videoPaths.length }),
-    }));
-    const selectedId = await Modal.selectFromList(t('library.addToPlaylistTitle'), items);
+    const selectedId = await pickPlaylist(this._settings);
     if (!selectedId) return false;
     // ONE write for all of them (triage 2026-11-23): one addVideoToPlaylist
     // per video rewrote config.json each time, 7-14 ms apiece.
     this._settings.addVideosToPlaylist(selectedId, paths);
     return true;
+  }
+
+  /**
+   * Bulk tag editing (forum #486; Dave 2026-12-04): add or remove tags on
+   * every selected video (bulk-tags-modal.js). Select mode ends when the
+   * dialog closes having changed something, as the other bulk actions do.
+   */
+  async _bulkEditTags() {
+    if (this._selectedPaths.size === 0) return;
+    const { openBulkTagsModal } = await import('./bulk-tags-modal.js');
+    const changed = await openBulkTagsModal({
+      paths: [...this._selectedPaths],
+      settings: this._settings,
+      indexResult: () => this._tagIndexMemo().get(),
+      ctxFor: (path) => this._tagSourcesFor(path),
+      labelOf: (tag) => this._tagShownLabel(tag),
+      facetName: (facet) => this._tagFacetName(facet),
+    });
+    if (changed) {
+      this._exitSelectMode();
+      // The button that opened it went with Select mode: the focus goes to
+      // Select, never the page (manual pass, 2026-12-04).
+      const back = this._container?.querySelector('.library__select-mode-btn');
+      // The dialog handed the focus back to Tags…, which Select mode's end just hid.
+      const now = document.activeElement;
+      if (back && (!now || now === document.body || now.closest?.('.library__selection-bar'))) back.focus();
+    }
+  }
+
+  /**
+   * One video's tag sources other than yours, as the video options dialog
+   * builds them (video-options-tags.js sources()): what decides whether
+   * removing a tag also hides it on that video (video-tag-edits.js
+   * planRemoveTag). The EroScripts record through the dialog's rule, the
+   * script file's metadata, Stash's records, the folder names.
+   */
+  _tagSourcesFor(path) {
+    const video = this._videosByPath?.get(path) || { path };
+    const scriptPath = video.funscriptPath || null;
+    const records = this._settings.get('library.scriptTags');
+    const stored = records && typeof records === 'object' && !Array.isArray(records) ? records[path] : null;
+    const record = stored ? eroscriptsRecordForTags(recordWithScriptPath(stored, path), scriptPath) : null;
+    let stash = {};
+    try { stash = this._tagIndexMemo().get().stash || {}; } catch { stash = {}; }
+    const folder = folderTagsOf(path, sourceRootsOf(this._settings.get('library.sources')),
+      folderTagOptions(this._settings.get(FOLDER_TAGS_KEY)));
+    return {
+      sources: {
+        eroscripts: record ? { [path]: record } : {},
+        funscript: scriptMetaMap(),
+        stash,
+        folder: folder.length ? { [path]: folder } : {},
+      },
+      scriptPath: scriptPath || undefined,
+    };
   }
 
   async _bulkAssignCategory() {

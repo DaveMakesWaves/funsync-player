@@ -259,6 +259,12 @@ const DEFAULTS = {
       //     surfaced via the first-launch toast so we don't re-offer.
       language: 'en',
       _localeOfferedFor: null,
+      // What's new opens once after an update (Dave, 2026-12-01). Off: it
+      // never opens by itself (Settings > Help still opens it). A new key, no
+      // MIGRATIONS entry: applyDefaults fills it. Which version was seen is
+      // NOT here: userData/whats-new.json (electron/whats-new-state.js).
+      // MUST match SETTINGS_DEFAULTS in settings-panel.js.
+      showWhatsNew: true,
     },
     backend: {
       port: 5123,
@@ -368,6 +374,12 @@ const DEFAULTS = {
       tagSettings: { aliases: {}, hidden: [], facetOverrides: {} },
       // Show tag chips on library cards. Off: cards look as they always did.
       showTagsOnCards: false,
+      // Tags from folder names (forum #486; renderer/js/folder-tags.js): two
+      // opt-in switches, read when the tag index is built, never stored as tags.
+      folderTags: { brackets: false, folders: false },
+      // Search also matches tags (forum #486; Dave 2026-12-04: an opt-in,
+      // reversing "search never matches tags" only while it is on).
+      searchTags: false,
       // Per-video sync offset (Pudknocker #380), keyed by VIDEO PATH:
       // `{ [path]: ms }`, a delta added on top of every device's own offset
       // while that video plays (renderer/js/video-sync-offset.js). No entry

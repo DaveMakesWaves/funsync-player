@@ -4,6 +4,7 @@ import { vrZoomStepFor } from './vr-zoom-keys.js';
 import { openKeyboardHelp, getPlayerShortcutGroups } from './keyboard-help.js';
 import { t } from './i18n.js';
 import { layoutKey, digitKey } from './keyboard-layout.js';
+import { isStopAllKey } from './stop-all-key.js';
 
 // Controls that own EVERY key while focused: typing, picking an option,
 // stepping a value. The handler used to exempt only INPUT and TEXTAREA, so
@@ -246,19 +247,39 @@ export class KeyboardHandler {
     }
   }
 
-  _onKeyDown(e) {
-    // Keys belong to a focused text field, dropdown or list, or to whatever
-    // control already handled them (V43). See targetOwnsKey.
-    if (targetOwnsKey(e)) return;
+  /**
+   * X or Z while it is already on: the press ends it (press-to-toggle), or
+   * is a repeat of the hold. A dialog blocks starting them, never ending
+   * them; the key-up of a hold is never gated (_onKeyUp).
+   */
+  _endsHold(e) {
+    const key = layoutKey(e);
+    if (key === 'x' || key === 'X') return !!this.isOrgasmOn?.();
+    if (key === 'z' || key === 'Z') return !!this.isEdgeOn?.();
+    return false;
+  }
 
-    // Shift+Space: Stop all (DESIGN.md §1.6 S1, §2.15), in EVERY view, so
-    // before the player-surface gate below. After targetOwnsKey: a focused
-    // text field keeps it (Shift held while typing a space must type it).
-    if (e.key === ' ' && e.shiftKey && !e.ctrlKey && !e.altKey && !e.metaKey && this.onStopAll) {
+  _onKeyDown(e) {
+    // Shift+Space: Stop all (DESIGN.md §1.6 S1, §2.15), in EVERY view and
+    // with any dialog open, so before every gate below (stop-all-key.js: only
+    // typing keeps it). preventDefault: a focused button is not pressed too.
+    if (this.onStopAll && isStopAllKey(e)) {
       e.preventDefault();
       if (!e.repeat) this.onStopAll();
       return;
     }
+
+    // Keys belong to a focused text field, dropdown or list, or to whatever
+    // control already handled them (V43). See targetOwnsKey.
+    if (targetOwnsKey(e)) return;
+
+    // A dialog (Modal) is open: the player behind it waits, wherever the
+    // focus is (a click on a dialog's blank space puts it on <body>). A
+    // button kept only Space, so X started the Orgasm Switch behind the Add
+    // to Playlist list, and the arrows seeked (2026-11-30). Nothing is
+    // prevented: the arrows scroll the dialog. Devices and the floating
+    // EroScripts panel are not Modals: they are used beside a playing video.
+    if (document.querySelector('.modal-overlay') && !this._endsHold(e)) return;
 
     // Alt+1/2/3 — top-level nav between Library / Playlists / Categories.
     // Slack/Discord/Notion convention; Nielsen #7 (flexibility for experts).
@@ -691,7 +712,13 @@ export class KeyboardHandler {
         // menu, the speed popover or the device panel also cleared the A-B
         // loop (FT-072; also in v0.9.2). The next Esc clears it.
         if (e.defaultPrevented) break;
-        e.preventDefault();
+        // Taken (preventDefault) only when it had something to clear. In the
+        // player's fullscreen a press nothing took leaves fullscreen
+        // (fullscreen-escape.js): clearing the A-B loop left it too, the
+        // browser's doing (TedBaxter, forum #478, 2026-12-03).
+        if (this.scriptEditor?.isOpen || this.player.hasAbLoop?.() || this.connectionPanel?._visible) {
+          e.preventDefault();
+        }
         if (this.scriptEditor?.isOpen) {
           this.scriptEditor.hide();
         }

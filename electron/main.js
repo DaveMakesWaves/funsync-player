@@ -59,7 +59,9 @@ const store = require('./store');
 const { splashWindowOptions, splashQuery, fadeOutSplash } = require('./splash-window');
 const dataBackup = require('./data-backup');
 const dataMigration = require('./data-migration');
-const { initAutoUpdater, checkForUpdates, downloadUpdate, quitAndInstall } = require('./auto-updater');
+const { initAutoUpdater, checkForUpdates, downloadUpdate, quitAndInstall, getUpdaterStatus } = require('./auto-updater');
+const { createWhatsNewState } = require('./whats-new-state');
+const { readFallbackThumb, writeFallbackThumb } = require('./fallback-thumb-cache');
 const { EroScriptsAPI, EROSCRIPTS_USER_AGENT, installForumUserAgent, sessionAvatarUrl } = require('./eroscripts-api');
 const editorPopout = require('./editor-popout-window');
 const audiencePopout = require('./audience-popout-window');
@@ -146,6 +148,9 @@ const _captionDimmed = new Map();
 // means "no result yet"; { recovered: false } means "config was fine"
 // (no toast). Set in app.whenReady before store.initStore().
 let _recoveryResult = null;
+
+// What's new after an update: which version's news was seen (its own file).
+const _whatsNew = createWhatsNewState({ log });
 
 // Take a pre-action snapshot before a destructive main-process IPC.
 // Best-effort: failure is logged but does NOT block the destructive
@@ -533,6 +538,17 @@ app.whenReady().then(async () => {
   if (_migrationsApplied.length > 0) {
     log.info(`[Store] One-time migrations applied: ${_migrationsApplied.join(', ')}`);
   }
+  // Before the window: the page's first read of _recoveryResult resets it.
+  try {
+    await _whatsNew.init({
+      userDataDir,
+      version: app.getVersion(),
+      fresh: _recoveryResult?.fresh === true,
+      appliedMigrations: _migrationsApplied,
+    });
+  } catch (err) {
+    log.warn('[WhatsNew] not set up:', err?.message || err);
+  }
 
   // Apply the saved log-redaction preference now the store is readable.
   // logger.js is required long before this point, so it starts with
@@ -851,6 +867,9 @@ ipcMain.handle('open-log-folder', async () => {
 ipcMain.handle('get-app-version', () => {
   return app.getVersion();
 });
+
+ipcMain.handle('whats-new:get', () => _whatsNew.get());
+ipcMain.handle('whats-new:seen', () => _whatsNew.markSeen());
 
 // Portable-mode status for the About section (Nielsen #1 — let the user see
 // where their data lives). dataDir is the portable `data/` folder when active.
@@ -1568,6 +1587,32 @@ async function _thumbFileStamp(p) {
   }
 }
 
+// Frames the library grabbed itself when the backend could not make the
+// thumbnail (a hidden <video>, forum #479): kept on disk and handed back when
+// the backend fails for the same file and request again, so they are not
+// remade at every launch (fallback-thumb-cache.js). Null when none is kept.
+async function _keptFallbackThumb(videoPath, opts) {
+  const kept = await readFallbackThumb(videoPath, opts);
+  return kept ? { dataUrl: kept.dataUrl, duration: kept.duration, fallback: true } : null;
+}
+
+// "Device speed" filter turned on (forum #486): the backend works out the
+// shares for scripts that have none yet; /speed-stats hands them over.
+ipcMain.handle('request-speed-shares', async () => {
+  const { getBackendPort } = require('./python-bridge');
+  try {
+    const resp = await fetchWithTimeout(`http://localhost:${getBackendPort()}/api/media/speed-shares`, { method: 'POST' }, 10000);
+    return resp.ok ? await resp.json() : null;
+  } catch {
+    return null;
+  }
+});
+
+ipcMain.handle('save-fallback-thumbnail', async (_event, videoPath, opts = {}, dataUrl = null, duration = 0) => {
+  if (typeof videoPath !== 'string' || !videoPath) return false;
+  return writeFallbackThumb(videoPath, opts && typeof opts === 'object' ? opts : {}, dataUrl, duration);
+});
+
 ipcMain.handle('generate-single-thumbnail', async (_event, videoPath, opts = {}) => {
   const failKey = opts.exact ? null : `${videoPath}|${opts.seekPct ?? 0.1}|${opts.width ?? 320}`;
   const known = failKey ? _thumbFailed.get(failKey) : null;
@@ -1575,7 +1620,7 @@ ipcMain.handle('generate-single-thumbnail', async (_event, videoPath, opts = {})
     const stamp = await _thumbFileStamp(videoPath);
     if (stamp && stamp.size === known.size && stamp.mtimeMs === known.mtimeMs
         && Date.now() - known.at < THUMB_FAIL_TTL_MS) {
-      return null;
+      return _keptFallbackThumb(videoPath, opts);
     }
     _thumbFailed.delete(failKey);
   }
@@ -1625,7 +1670,7 @@ ipcMain.handle('generate-single-thumbnail', async (_event, videoPath, opts = {})
         + 'the backend is relying on ffmpeg being on PATH and cannot find it. '
         + `Last error: ${err.message}`);
     }
-    return null;
+    return _keptFallbackThumb(videoPath, opts);
   }
 });
 
@@ -2836,13 +2881,33 @@ ipcMain.handle('autoblow-latency', async () => {
 
 // --- IPC Handlers: Auto-Updater ---
 
+// What Settings > Help > Updates shows (forum #485): the updater's state plus
+// whether this build updates itself at all. Only an installed build starts
+// the updater (see the ready-to-show handler); a portable one is updated by
+// replacing the exe, and a dev run has nothing to update.
+function _updaterStatus() {
+  const status = getUpdaterStatus();
+  const supported = !!status.started && !IS_PORTABLE;
+  return {
+    ...status,
+    supported,
+    reason: supported ? null : (IS_PORTABLE ? 'portable' : 'dev'),
+    current: app.getVersion(),
+  };
+}
+
+ipcMain.handle('updater-status', () => _updaterStatus());
+
+// Settings' "Check for updates". Answers with the state at once ("checking");
+// the result arrives as the usual update events.
 ipcMain.handle('updater-check', () => {
-  if (IS_PORTABLE) return; // no auto-update for portable builds
-  checkForUpdates();
+  if (_updaterStatus().supported) checkForUpdates({ manual: true });
+  return _updaterStatus();
 });
 
 ipcMain.handle('updater-download', () => {
-  downloadUpdate();
+  if (_updaterStatus().supported) downloadUpdate();
+  return _updaterStatus();
 });
 
 ipcMain.handle('updater-install', async () => {
@@ -3138,7 +3203,7 @@ ipcMain.handle('eroscripts-tag-search', async (_event, query) => eroScripts.sear
 ipcMain.handle('eroscripts-latest', async (_event, price, page, opts) => {
   const o = opts && typeof opts === 'object' ? opts : {};
   return eroScripts.latest(price === 'free' || price === 'paid' ? price : 'all', page, {
-    sort: o.sort === 'top' ? 'top' : 'newest',
+    sort: o.sort === 'top' || o.sort === 'latest' ? o.sort : 'newest',
     period: typeof o.period === 'string' ? o.period : 'all',
     tags: Array.isArray(o.tags) ? o.tags : [],
     anyTags: o.anyTags === true,
@@ -3179,6 +3244,27 @@ ipcMain.handle('gofile-resolve', async (_event, url, hint) => {
   if (!file) return { error: 'noVideo' };
   log.info(`[Gofile] ${r.files.length} file(s); offering ${file.name} (${file.size} bytes)`);
   return { ok: true, name: file.name, size: file.size, link: file.link, cookie: r.cookie, count: r.files.length };
+});
+
+// A video page behind Cloudflare's check (2026-11-29): the page in a window of
+// the app's own, where the user passes the check; its own video link, and the
+// cookies and User-Agent that window sends it, for the backend's download
+// (electron/site-verify.js). `interactive: false` never shows a window (a
+// clearance already held). Cookies are never logged.
+ipcMain.handle('site-verify', async (_event, url, opts) => {
+  const { verifySite } = require('./site-verify');
+  const o = opts && typeof opts === 'object' ? opts : {};
+  const r = await verifySite(typeof url === 'string' ? url : '', {
+    electron: require('electron'),
+    parent: mainWindow && !mainWindow.isDestroyed() ? mainWindow : null,
+    interactive: o.interactive === true,
+    title: typeof o.title === 'string' ? o.title.slice(0, 200) : '',
+    userAgent: EROSCRIPTS_USER_AGENT,
+  });
+  let host = '';
+  try { host = new URL(url).hostname; } catch { /* invalid */ }
+  log.info(`[SiteVerify] ${host}: ${r.ok ? `video link found (${r.count} offered, ${r.isHls ? 'HLS' : 'file'})` : r.error}`);
+  return r;
 });
 
 // An existing, different file is replaced only on `{ replace: true }`, and

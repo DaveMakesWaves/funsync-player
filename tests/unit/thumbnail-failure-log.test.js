@@ -25,7 +25,7 @@ import { join } from 'node:path';
 // LF whatever the checkout: CI's Windows runner checks out with CRLF (v0.10.0 tag, 2026-11-20).
 const mainSrc = readFileSync(new URL('../../electron/main.js', import.meta.url), 'utf8').replace(/\r\n/g, '\n');
 
-function liftThumbnailHandler({ log, fetchWithTimeout }) {
+function liftThumbnailHandler({ log, fetchWithTimeout, readFallbackThumb = async () => null, writeFallbackThumb = async () => false }) {
   const start = mainSrc.indexOf('async function _errorDetail(resp)');
   const handlerAt = mainSrc.indexOf("ipcMain.handle('generate-single-thumbnail'");
   if (start < 0 || handlerAt < start) throw new Error('thumbnail handler not found in main.js');
@@ -37,8 +37,9 @@ function liftThumbnailHandler({ log, fetchWithTimeout }) {
     throw new Error(`unexpected require(${id})`);
   };
   // eslint-disable-next-line no-new-func
-  new Function('ipcMain', 'fs', 'log', 'fetchWithTimeout', 'require', mainSrc.slice(start, end))(
-    ipcMain, realFs, log, fetchWithTimeout, requireShim,
+  // readFallbackThumb / writeFallbackThumb: main's require of fallback-thumb-cache.js (forum #479).
+  new Function('ipcMain', 'fs', 'log', 'fetchWithTimeout', 'require', 'readFallbackThumb', 'writeFallbackThumb', mainSrc.slice(start, end))(
+    ipcMain, realFs, log, fetchWithTimeout, requireShim, readFallbackThumb, writeFallbackThumb,
   );
   return handler;
 }
@@ -209,5 +210,53 @@ describe('a thumbnail the backend failed is not asked again for the same file', 
     await thumbnail(null, clip);
     await thumbnail(null, clip);
     expect(readFileSync(clip)).toEqual(Buffer.alloc(4096, 7));
+  });
+});
+
+// Forum #479 (Tasoga, 2026-12-03): a frame the library grabbed itself (the
+// hidden-<video> fallback) is kept on disk by main and handed back whenever
+// the backend fails again for that file, so it is not remade at every launch.
+describe('a kept fallback frame answers a failed thumbnail (#479)', () => {
+  const KEPT = { dataUrl: 'data:image/jpeg;base64,/9j/2Q==', duration: 42 };
+
+  it('the backend failing: the kept frame comes back, marked as the fallback', async () => {
+    const asked = [];
+    const handler = liftThumbnailHandler({
+      log: { error() {}, warn() {}, info() {}, debug() {} },
+      fetchWithTimeout: async () => fail('ffprobe not found'),
+      readFallbackThumb: async (p, opts) => { asked.push([p, opts]); return KEPT; },
+    });
+    const clip = join(dir, 'clip.mp4');
+    expect(await handler(null, clip, { seekPct: 0.1, width: 320 })).toEqual({ ...KEPT, fallback: true });
+    expect(asked).toEqual([[clip, { seekPct: 0.1, width: 320 }]]);
+  });
+
+  it('a failure remembered for 10 minutes answers the kept frame too, without asking the backend', async () => {
+    const clip = join(dir, 'remembered.mp4');
+    writeFileSync(clip, 'x');
+    let backendCalls = 0;
+    let kept = null;
+    const handler = liftThumbnailHandler({
+      log: { error() {}, warn() {}, info() {}, debug() {} },
+      fetchWithTimeout: async () => { backendCalls++; return fail('ffprobe not found'); },
+      readFallbackThumb: async () => kept,
+    });
+    expect(await handler(null, clip, {})).toBeNull(); // nothing kept yet
+    kept = KEPT;                                       // the library grabbed one since
+    expect(await handler(null, clip, {})).toEqual({ ...KEPT, fallback: true });
+    expect(backendCalls).toBe(1);
+  });
+
+  it('a backend thumbnail never consults the kept frames', async () => {
+    let read = 0;
+    const handler = liftThumbnailHandler({
+      log: { error() {}, warn() {}, info() {}, debug() {} },
+      fetchWithTimeout: async () => ok(),
+      readFallbackThumb: async () => { read++; return KEPT; },
+    });
+    const res = await handler(null, join(dir, 'fine.mp4'), {});
+    expect(res.fallback).toBeUndefined();
+    expect(res.duration).toBe(5);
+    expect(read).toBe(0);
   });
 });

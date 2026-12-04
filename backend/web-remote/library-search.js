@@ -7,6 +7,9 @@
 
 const DIACRITICS_RE = new RegExp('[\\u0300-\\u036f]', 'g');
 const SEPARATOR_RE = /[._\-\[\]()\/\\&+]/g;
+// Quote marks around an exact phrase: straight, curly, and the German low
+// opening quote, so „goon“ works as well as "goon" (lr_x3, forum #460).
+const QUOTE_RE = /["\u201C\u201D\u201E]/g;
 
 // The desktop's name comparator (renderer/js/library-search.js
 // compareNames), copied because the phone cannot import from renderer/.
@@ -51,19 +54,21 @@ export function compareVideoNames(a, b) {
     || compareNames(a?.path, b?.path);
 }
 
-// The in-order "fuzzy" fallback applies to the NAME only. Path and context
-// hits must contain each token as written: a subsequence of a long path
-// matches nearly any short query (app test V35). With `pathRoots` (the
-// library's source folders) the path is scored from the source folder's
-// own name down, so the folders above it never match anything.
+// The desktop's fuzzySearch (renderer/js/library-search.js, its doc comment
+// has the tiers). Text in quotes must appear exactly as written. The
+// forgiving matches (typos, joined words: _scoreLoose) apply to the NAME
+// only. Path and context hits must contain each token as written: a
+// subsequence of a long path matches nearly any short query (app test V35).
+// With `pathRoots` (the library's source folders) the path is scored from
+// the source folder's own name down, so the folders above it never match
+// anything. library-search-typo-tolerance.test.js runs both copies.
 export function fuzzySearch(videos, query, options = {}) {
   if (!videos || videos.length === 0) return [];
   if (!query || query.trim() === '') return videos;
 
-  const normQuery = _normalize(query);
-  if (!normQuery) return videos;
-  const tokens = normQuery.split(' ').filter(Boolean);
-  if (tokens.length === 0) return videos;
+  const q = _parseQuery(query);
+  const normQuery = q.full;
+  if (!normQuery || (q.tokens.length === 0 && q.phrases.length === 0)) return videos;
 
   const searchPaths = options.searchPaths !== false;
   const contextMap = options.contextMap || null;
@@ -76,11 +81,11 @@ export function fuzzySearch(videos, query, options = {}) {
     if (normName === normQuery) { results.push({ video, score: -100 }); continue; }
     if (_stripMediaExt(normName) === normQuery) { results.push({ video, score: -50 }); continue; }
 
-    const nameScore = _scoreAll(normName, normQuery, tokens);
+    const nameScore = _scoreAll(normName, q);
     if (nameScore >= 0) { results.push({ video, score: nameScore }); continue; }
 
     if (searchPaths && video.path) {
-      const pathScore = _scoreAll(_normalize(_pathFromRoot(video.path, pathRoots)), normQuery, tokens, false);
+      const pathScore = _scoreAll(_normalize(_pathFromRoot(video.path, pathRoots)), q, false);
       if (pathScore >= 0) { results.push({ video, score: pathScore + 10 }); continue; }
     }
 
@@ -93,7 +98,7 @@ export function fuzzySearch(videos, query, options = {}) {
         for (const s of ctxList) {
           const ns = _normalize(s);
           if (!ns) continue;
-          const cs = _scoreAll(ns, normQuery, tokens, false);
+          const cs = _scoreAll(ns, q, false);
           if (cs >= 0 && cs < best) best = cs;
         }
         if (Number.isFinite(best)) results.push({ video, score: best + 20 });
@@ -120,6 +125,7 @@ function _normalize(s) {
     .toLowerCase()
     .normalize('NFD').replace(DIACRITICS_RE, '')
     .replace(SEPARATOR_RE, ' ')
+    .replace(QUOTE_RE, ' ')
     .replace(/\s+/g, ' ')
     .trim();
 }
@@ -153,48 +159,129 @@ function _pathFromRoot(path, roots) {
   return path;
 }
 
-// Score = sum of per-token scores. Every token must match somewhere (any
-// order) for the video to be included. Lower score = better.
-// `fuzzy: false` = every token must appear as written (path and context
-// tiers); the in-order subsequence fallback is for names only.
-function _scoreAll(name, fullQuery, tokens, fuzzy = true) {
-  if (name === fullQuery) return 0;                              // exact normalized match
-  if (name.includes(fullQuery)) return tokens.length * 0.4;      // whole query substring
+// The query as the matcher uses it: `full` (the whole query normalized,
+// quote marks dropped), `phrases` (each part in quotes: must appear exactly
+// as written) and `tokens` (every other word). An unclosed quote runs to
+// the end, so the list already narrows while the phrase is being typed.
+function _parseQuery(query) {
+  const parts = String(query).split(QUOTE_RE);
+  const tokens = [];
+  const phrases = [];
+  for (let i = 0; i < parts.length; i++) {
+    const n = _normalize(parts[i]);
+    if (!n) continue;
+    if (i % 2 === 1) phrases.push(n);
+    else for (const t of n.split(' ')) if (t) tokens.push(t);
+  }
+  return { full: _normalize(query), tokens, phrases };
+}
+
+// Score = sum of per-word scores; every phrase and word must match
+// somewhere (any order). Lower = better. `loose: false` (path and context
+// tiers) = each word must appear as written; typos and joined words count
+// for names only.
+function _scoreAll(name, q, loose = true) {
+  if (name === q.full) return 0;
+  if (name.includes(q.full)) return (q.tokens.length + q.phrases.length) * 0.4;
 
   let total = 0;
-  for (const tok of tokens) {
-    const s = _scoreToken(name, tok, fuzzy);
+  for (const phrase of q.phrases) {
+    const s = _scoreText(name, phrase);
+    if (s < 0) return -1;
+    total += s;
+  }
+  let words = null;
+  for (const tok of q.tokens) {
+    let s = _scoreText(name, tok);
+    if (s < 0 && loose) {
+      if (!words) words = name.split(' ');
+      s = _scoreLoose(words, tok);
+    }
     if (s < 0) return -1;
     total += s;
   }
   return total;
 }
 
-// Per-token scoring:
-//   0    — prefix of name ("alpha" in "alpha video")
-//   0.5  — word-boundary substring ("video" in "alpha video")
-//   1    — substring anywhere (mid-word)
-//   2+   — fuzzy in-order char match, penalty scaled by gap size (names only)
-//   -1   — no match
-function _scoreToken(name, token, fuzzy = true) {
-  if (!token) return 0;
-  const idx = name.indexOf(token);
+// Text as written: 0 at the start of the name, 0.5 at the start of a word,
+// 1 inside a word, -1 not there.
+function _scoreText(name, text) {
+  const idx = name.indexOf(text);
+  if (idx < 0) return -1;
   if (idx === 0) return 0;
-  if (idx > 0) return name[idx - 1] === ' ' ? 0.5 : 1;
-  if (!fuzzy) return -1;
+  return name.includes(' ' + text) ? 0.5 : 1;
+}
 
-  let qi = 0;
-  let gaps = 0;
-  let last = -1;
-  for (let ni = 0; ni < name.length && qi < token.length; ni++) {
-    if (name[ni] === token[qi]) {
-      if (last >= 0) gaps += ni - last - 1;
-      last = ni;
-      qi++;
+// The forgiving matches, for a word not found as written (names only):
+//   1.5  typed without its spaces ("stepmom" for "Step Mom"): from the
+//        start of one word on into the next
+//   2    one typo, 2.5 two (a letter missing, extra, wrong or two swapped),
+//        against a whole word or the start of one with the same first
+//        letter (or the first two swapped). How many grows with the word
+//        typed, as site search does it: up to 4 letters none, 5-8 one,
+//        9 or more two. None for a word with a digit: a code like HJ177b
+//        must not find HJ177c.
+// Until 2026-11-28 the fallback was the word's letters in order anywhere in
+// the name, across words: "goon" found "CH - Gorgeous Blondes" (GOrgeous
+// blONdes; lr_x3, forum #460).
+function _scoreLoose(words, tok) {
+  if (_joinsWords(words, tok)) return 1.5;
+  const max = /\d/.test(tok) ? 0 : tok.length >= 9 ? 2 : tok.length >= 5 ? 1 : 0;
+  if (max === 0) return -1;
+  let best = max + 1;
+  for (const w of words) {
+    if (w.length < tok.length - max) continue;
+    if (w[0] !== tok[0] && !(w[0] === tok[1] && w[1] === tok[0])) continue;
+    const d = _typoDistance(tok, w, max);
+    if (d < best) best = d;
+    if (best === 1) break;
+  }
+  return best <= max ? 1.5 + best * 0.5 : -1;
+}
+
+// "stepmom" = "step" + "mom…": the token starts with one whole word and
+// runs on into the next ones.
+function _joinsWords(words, tok) {
+  for (let i = 0; i < words.length - 1; i++) {
+    let joined = words[i];
+    if (!joined || joined.length >= tok.length || !tok.startsWith(joined)) continue;
+    for (let j = i + 1; j < words.length; j++) {
+      joined += words[j];
+      if (joined.startsWith(tok)) return true;
+      if (!tok.startsWith(joined)) break;
     }
   }
-  if (qi < token.length) return -1;
-  return 2 + Math.min(gaps, 100) * 0.05;
+  return false;
+}
+
+// Typos between `tok` and the closest START of `word` (the whole word
+// included): optimal string alignment, a swap of two neighbours = 1.
+// Gives up at `max` + 1.
+function _typoDistance(tok, word, max) {
+  const n = tok.length;
+  const m = Math.min(word.length, n + max);
+  let prev2 = null;
+  let prev = [];
+  for (let j = 0; j <= m; j++) prev.push(j);
+  for (let i = 1; i <= n; i++) {
+    const cur = [i];
+    let rowMin = i;
+    for (let j = 1; j <= m; j++) {
+      const cost = tok[i - 1] === word[j - 1] ? 0 : 1;
+      let v = Math.min(prev[j] + 1, cur[j - 1] + 1, prev[j - 1] + cost);
+      if (i > 1 && j > 1 && tok[i - 1] === word[j - 2] && tok[i - 2] === word[j - 1]) {
+        v = Math.min(v, prev2[j - 2] + 1);
+      }
+      cur.push(v);
+      if (v < rowMin) rowMin = v;
+    }
+    if (rowMin > max) return max + 1;
+    prev2 = prev;
+    prev = cur;
+  }
+  let best = max + 1;
+  for (let j = Math.max(1, n - max); j <= m; j++) if (prev[j] < best) best = prev[j];
+  return best;
 }
 
 export function sortVideos(videos, sortBy, order = 'asc') {

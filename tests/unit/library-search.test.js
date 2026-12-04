@@ -63,10 +63,13 @@ describe('library-search', () => {
       expect(results[0].name).toBe('ABC.mp4');
     });
 
-    it('fuzzy matches characters in order', () => {
-      const results = fuzzySearch(videos, 'gmt');
-      // Should match "Gamma Test" (G...a...m...m...a... T...e...s...t)
-      expect(results.length).toBeGreaterThan(0);
+    // Until 2026-11-28 'gmt' matched "Gamma Test" (its letters in order,
+    // across words). That loose fallback found things "almost out of
+    // nowhere" (lr_x3, forum #460: "goon" found "CH - Gorgeous Blondes"),
+    // and typo tolerance per word replaced it:
+    // library-search-typo-tolerance.test.js.
+    it('letters scattered across words no longer match', () => {
+      expect(fuzzySearch(videos, 'gmt')).toEqual([]);
     });
 
     it('returns empty when no match', () => {

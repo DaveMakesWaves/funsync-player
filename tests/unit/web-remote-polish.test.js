@@ -28,12 +28,15 @@ function selectors(css) {
 describe('the phone remote polish', () => {
   it('one <link>, right after style.css, saying how to revert; the header says so too', () => {
     const links = [...HTML.matchAll(/<link rel="stylesheet" href="([^"]+)">/g)].map((m) => m[1]);
-    expect(links).toEqual(['./style.css', './polish.css']);
+    // holiday.css (2026-12-03, the desktop's Holiday style) comes after it.
+    expect(links).toEqual(['./style.css', './polish.css', './holiday.css']);
     expect(HTML).toMatch(/polish\.css"><!-- 2026-11-23 polish; delete this line to revert -->/);
     expect(CSS).toMatch(/REVERT: delete the one line/);
   });
 
-  it('the remote always sets data-style="modern", and every rule is under it', () => {
+  // The page starts Modern; since 2026-12-03 it then takes the desktop's
+  // style (Classic turns this file off, as on the desktop).
+  it('the remote starts with data-style="modern", and every rule is under it', () => {
     expect(HTML).toMatch(/<html[^>]*data-style="modern"/);
     const sels = selectors(CSS);
     expect(sels.length).toBeGreaterThan(25);

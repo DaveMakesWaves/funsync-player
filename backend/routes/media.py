@@ -6,6 +6,7 @@ Also serves funscript files and generates/caches thumbnails.
 
 import codecs
 import hashlib
+import math
 import mimetypes
 import os
 import re
@@ -268,12 +269,66 @@ def _carry_speed_stats(new_entry: dict, old_entry):
     """
     if not isinstance(new_entry, dict) or not isinstance(old_entry, dict):
         return
-    if new_entry.get("avgSpeed") is not None or old_entry.get("avgSpeed") is None:
-        return
     if not new_entry.get("funscriptPath") or new_entry.get("funscriptPath") != old_entry.get("funscriptPath"):
+        return
+    # The device-speed shares (forum #486) are carried on their own: the
+    # desktop may send speeds it cached before the shares existed.
+    if not _is_over_cap(new_entry.get("overCap")) and _is_over_cap(old_entry.get("overCap")):
+        new_entry["overCap"] = old_entry.get("overCap")
+    if new_entry.get("avgSpeed") is not None or old_entry.get("avgSpeed") is None:
         return
     new_entry["avgSpeed"] = old_entry.get("avgSpeed")
     new_entry["maxSpeed"] = old_entry.get("maxSpeed")
+
+
+# "Too fast for my device" (forum #486, 2026-12-04): each device's top speed at
+# full stroke, units/s (renderer/js/device-speed-caps.js: Handy 2 320, Handy 2
+# Pro 360, Handy 1 364, Handy 2 Pro overclocked 640). The twin of
+# renderer/js/device-fit.js overCapShares: change both
+# (tests/fixtures/over-cap-parity.json).
+OVER_CAP_SPEEDS = (320, 360, 364, 640)
+
+
+def _is_over_cap(value) -> bool:
+    """A whole share record: a non-negative number for every speed."""
+    if not isinstance(value, dict):
+        return False
+    for cap in OVER_CAP_SPEEDS:
+        v = value.get(str(cap))
+        if isinstance(v, bool) or not isinstance(v, (int, float)) or v < 0:
+            return False
+    return True
+
+
+def _compute_over_cap(actions):
+    """The share of MOVING time faster than each speed, permille (0-1000).
+
+    A pair moves when its time goes forward and its position changes (the
+    speed stats' rule); no moving time gives 0 everywhere. Rounded half up,
+    as JavaScript's Math.round, so both sides agree."""
+    over = [0.0 for _ in OVER_CAP_SPEEDS]
+    moving = 0.0
+    acts = actions if isinstance(actions, list) else []
+    for i in range(1, len(acts)):
+        prev, cur = acts[i - 1], acts[i]
+        if not isinstance(prev, dict) or not isinstance(cur, dict):
+            continue
+        try:
+            dt = float(cur.get("at", 0)) - float(prev.get("at", 0))
+            dp = abs(float(cur.get("pos", 0)) - float(prev.get("pos", 0)))
+        except (TypeError, ValueError):
+            continue
+        if not dt > 0 or not dp > 0:
+            continue
+        speed = (dp / dt) * 1000
+        moving += dt
+        for k, cap in enumerate(OVER_CAP_SPEEDS):
+            if speed > cap:
+                over[k] += dt
+    return {
+        str(cap): (int(math.floor((over[k] / moving) * 1000 + 0.5)) if moving > 0 else 0)
+        for k, cap in enumerate(OVER_CAP_SPEEDS)
+    }
 
 
 def _compute_speed_stats(actions):
@@ -439,6 +494,7 @@ def _apply_speed_stats(vid_id, fs_path, data):
     ran again (FT-044)."""
     try:
         stats = _compute_speed_stats(data.get("actions") or [])
+        over_cap = _compute_over_cap(data.get("actions") or [])
     except Exception:  # noqa: BLE001 - not a funscript's shape: speed unknown
         return
     entry = _video_registry.get(vid_id)
@@ -448,6 +504,7 @@ def _apply_speed_stats(vid_id, fs_path, data):
     if entry is not None and entry.get("funscriptPath") == fs_path:
         entry["avgSpeed"] = stats["avgSpeed"]
         entry["maxSpeed"] = stats["maxSpeed"]
+        entry["overCap"] = over_cap
 
 
 def register_collections(collections: list[dict]):
@@ -1000,6 +1057,58 @@ async def get_durations():
     return out
 
 
+_shares_running = False
+
+
+def _speed_shares_worker(pending: list):
+    """The device-speed shares (forum #486) for scripts the speed probe never
+    gave them (stats cached before the shares existed): read each once and
+    set only `overCap`; the speed stats and the metadata harvest are left
+    alone. One pass at a time; yields the GIL as the speed probe does."""
+    global _shares_running
+    import time as _time
+    try:
+        for i, (vid_id, fs_path) in enumerate(pending):
+            if i % 25 == 24:
+                _time.sleep(0.001)
+            entry = _video_registry.get(vid_id)
+            if entry is None or entry.get("funscriptPath") != fs_path or _is_over_cap(entry.get("overCap")):
+                continue
+            try:
+                with open(fs_path, encoding="utf-8-sig") as f:
+                    data = _json.load(f)
+                actions = data.get("actions") if isinstance(data, dict) else None
+                shares = _compute_over_cap(actions or [])
+            except Exception:  # noqa: BLE001 - unreadable: no shares, nothing else touched
+                continue
+            entry = _video_registry.get(vid_id)
+            if entry is not None and entry.get("funscriptPath") == fs_path:
+                entry["overCap"] = shares
+    finally:
+        _shares_running = False
+
+
+@router.post("/speed-shares", dependencies=DESKTOP_ONLY)
+def request_speed_shares():
+    """Work out the device-speed shares (forum #486) for every registered
+    script that has none yet, in the background; /speed-stats hands them
+    over as they come. The desktop asks when its "Device speed" filter is
+    turned on, so a library cached before the shares existed reads its
+    scripts for them only then. Answers how many were queued."""
+    global _shares_running
+    import threading
+    pending = [
+        (vid_id, v.get("funscriptPath"))
+        for vid_id, v in list(_video_registry.items())
+        if isinstance(v, dict) and v.get("funscriptPath") and not _is_over_cap(v.get("overCap"))
+    ]
+    if not pending or _shares_running:
+        return {"queued": 0 if not pending else len(pending), "running": _shares_running}
+    _shares_running = True
+    threading.Thread(target=_speed_shares_worker, args=(pending,), daemon=True).start()
+    return {"queued": len(pending), "running": True}
+
+
 @router.get("/speed-stats")
 async def get_speed_stats():
     """Return all computed avgSpeed/maxSpeed for the registered videos.
@@ -1019,7 +1128,7 @@ async def get_speed_stats():
     (avgSpeed != None) so the renderer can tell which ones still need
     waiting on. Cheap — pure dict scan.
     """
-    out: dict[str, dict[str, int]] = {}
+    out: dict[str, dict] = {}
     for v in _video_registry.values():
         fs_path = v.get("funscriptPath")
         if not fs_path:
@@ -1030,6 +1139,9 @@ async def get_speed_stats():
             "avgSpeed": int(v.get("avgSpeed") or 0),
             "maxSpeed": int(v.get("maxSpeed") or 0),
         }
+        # The device-speed shares (forum #486), once the probe has them.
+        if _is_over_cap(v.get("overCap")):
+            out[fs_path]["overCap"] = {str(cap): v["overCap"][str(cap)] for cap in OVER_CAP_SPEEDS}
     return out
 
 

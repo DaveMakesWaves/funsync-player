@@ -66,6 +66,16 @@ export class AutoblowSync {
     this._uploadSeq = 0;
     this._uploadChain = Promise.resolve();
 
+    // A pattern on the device (X's finisher, Z's pattern, a Settings Test;
+    // xander4367 #466, 2026-11-30): the Autoblow plays one script from its
+    // own clock, so a pattern REPLACES the video's script in the cloud. The
+    // video's script (as last sent, limits and filler baked in) is kept in
+    // `_videoContent` so the release can send it back; while a pattern holds
+    // the device (`_patternOwner`), a video upload is kept there and sent
+    // on the release instead of replacing the pattern.
+    this._videoContent = null;
+    this._patternOwner = null;
+
     // Callbacks
     this.onSyncStatus = null;
   }
@@ -111,6 +121,28 @@ export class AutoblowSync {
    * @returns {boolean} success
    */
   async uploadScript(funscriptContent) {
+    this._videoContent = funscriptContent;
+    if (this._patternOwner) {
+      // A pattern has the device: this script goes up on the pattern's
+      // release (endPatternHold). Not ready meanwhile, so nothing starts the
+      // pattern at video time; a start() is held by app.js's gate.
+      this._scriptReady = false;
+      console.log('[AutoblowSync] a pattern has the device — the video script is kept for its release');
+      return true;
+    }
+    const ok = await this._sendUpload(funscriptContent);
+    if (ok === null) return false;   // superseded: not this upload's device
+    this._scriptReady = ok;
+    return ok;
+  }
+
+  /**
+   * One upload on the chain (FT-116): in the order asked for, one superseded
+   * before it left never sent.
+   * @returns {Promise<boolean|null>} the upload's result, or null when a
+   *   newer upload superseded it
+   */
+  async _sendUpload(content) {
     // Taken before the first await: app.js reads it right after the call.
     const seq = ++this._uploadSeq;
     const prev = this._uploadChain;
@@ -120,20 +152,99 @@ export class AutoblowSync {
       await prev;   // the upload before this one has reached the cloud
       if (seq !== this._uploadSeq) {
         console.log('[AutoblowSync] upload superseded before it left — not sent');
-        return false;
+        return null;
       }
-      const ok = await this.autoblow.uploadScript(funscriptContent);
+      const ok = await this.autoblow.uploadScript(content);
       if (seq !== this._uploadSeq) {
         // A newer upload goes after this one, so the cloud ends on it; this
         // script is not the one to start.
         console.log('[AutoblowSync] upload superseded while it travelled — the newer one follows it');
-        return false;
+        return null;
       }
-      this._scriptReady = ok;
       return ok;
     } finally {
       release();
     }
+  }
+
+  /**
+   * A pattern takes the device (X's finisher, Z's pattern, a Settings Test).
+   * The engine lets go of the video: no pause, seek or stall sends the video
+   * script's commands while the pattern plays. `stopDevice` stops the device
+   * at once (Z: an edge must not run on through the upload); without it the
+   * video's script plays on until the pattern starts (X: no dead gap during
+   * the upload, as the Handy's finisher does).
+   * @param {{stopDevice?: boolean}} [opts]
+   * @returns {{wasActive: boolean}} the hold's token (endPatternHold)
+   */
+  beginPatternHold({ stopDevice = true } = {}) {
+    const token = { wasActive: this._active };
+    if (this._active) {
+      if (stopDevice) this.stop();
+      else this._letGo();
+    } else if (stopDevice) {
+      this.autoblow.syncStop();
+    }
+    this._scriptReady = false;
+    this._patternOwner = token;
+    return token;
+  }
+
+  /** stop() without the device stop: the engine lets go, the device runs on. */
+  _letGo() {
+    this._active = false;
+    this._scriptReady = false;
+    this._endStall('pattern');
+    this._held = null;
+    this._pauseGen++;
+    this._unbindVideoEvents();
+    this._stopStallWatch();
+    this._emitStatus('idle');
+    console.log('[AutoblowSync] Stopped (a pattern takes the device)');
+  }
+
+  /** The hold this pattern took, or null (beginPatternHold). */
+  get patternOwner() { return this._patternOwner; }
+
+  /**
+   * Upload a pattern on the same chain as the video's uploads (FT-116), so a
+   * video upload asked for before it lands first and one asked for after it
+   * lands after. Never marks the video's script ready.
+   * @returns {Promise<boolean>} false when it failed or a newer upload
+   *   superseded it
+   */
+  async uploadPattern(content) {
+    const ok = await this._sendUpload(content);
+    this._scriptReady = false;
+    return ok === true;
+  }
+
+  /**
+   * End a pattern hold. With `restore` (or when the engine was started
+   * meanwhile), the video's script goes back up; once it is there and the
+   * engine runs on a playing video, the device starts at the current time.
+   * Starting a stopped engine is the caller's (app.js's gate decides when).
+   * A token that no longer holds the device (X took it over from Z) does
+   * nothing.
+   * @param {object} token — from beginPatternHold
+   * @param {{restore?: boolean}} [opts]
+   * @returns {Promise<boolean>} true when the video's script is back up
+   */
+  async endPatternHold(token, { restore = true } = {}) {
+    if (!token || this._patternOwner !== token) return false;
+    this._patternOwner = null;
+    if (!(restore || this._active) || !this._videoContent) {
+      this._scriptReady = false;
+      return false;
+    }
+    const ok = await this._sendUpload(this._videoContent);
+    if (ok === null) return false;   // a newer upload owns the device
+    this._scriptReady = ok;
+    if (ok && this._active && !this.player.paused && !isPictureStarved(this.player.video)) {
+      this._sendStart(this.player.currentTime * 1000);
+      this._emitStatus('synced');
+    }
+    return ok;
   }
 
   get scriptReady() { return this._scriptReady; }

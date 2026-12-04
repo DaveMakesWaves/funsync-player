@@ -121,6 +121,13 @@ const tagsSection = () => pop().querySelector('.library__picker-section--tags');
 const box = (key) => tagsSection().querySelector(`input[type="checkbox"][data-filter-key="${key}"]`);
 const chipKeys = () => [...container.querySelectorAll('#library-chips .filter-chip')].map((c) => c.dataset.filterKey);
 const chip = (key) => [...container.querySelectorAll('#library-chips .filter-chip')].find((c) => c.dataset.filterKey === key);
+// The All / Any switch (forum #486).
+const modeRadio = (mode) => tagsSection().querySelector(`input[type="radio"][data-tag-mode="${mode}"]`);
+function setMode(mode) {
+  const r = modeRadio(mode);
+  r.checked = true;
+  r.dispatchEvent(new Event('change', { bubbles: true }));
+}
 const badge = () => container.querySelector('#library-filters-badge');
 const overlays = () => [...document.querySelectorAll('.modal-overlay')];
 
@@ -257,29 +264,56 @@ describe('the Tags section of the Filters picker', () => {
     expect(shown()).toEqual([ECHO_B]);
   });
 
-  it('Category: FunSync\'s own categories filter the grid (OR inside), AND with tags', async () => {
+  // Forum #486 (Dave 2026-12-04): "Show videos with: All of these / Any of
+  // these", All the default; every pick of the section counts.
+  it('Category: All needs every picked category, Any one; the switch re-filters at once', async () => {
     await boot({
       categories: [{ id: 'c1', name: 'Faves', color: '#f00' }, { id: 'c2', name: 'Later', color: '#0f0' }],
       videoCategories: { [DELTA]: ['c1'], [ALPHA]: ['c2'], [CHARLIE]: ['c2'] },
     });
     openFilters();
+    expect(modeRadio('all').checked).toBe(true);
     tick('category:c1');
     expect(shown()).toEqual([DELTA]);
     expect(chip('category:c1').textContent).toBe('Category: Faves');
     tick('category:c2');
+    expect(shown()).toEqual([]);
+    setMode('any');
     expect(shown().sort()).toEqual([ALPHA, CHARLIE, DELTA].sort());
+    setMode('all');
+    tick('category:c1', false);
     tick('tag:content:cosplay');
     expect(shown()).toEqual([CHARLIE]);
   });
 
-  it('"Tags from": the videos with a tag from that source', async () => {
+  it('"Tags from": All needs tags from every picked source, Any from one', async () => {
     await boot();
     openFilters();
     tick('source:funscript');
     expect(shown()).toEqual([BRAVO]);
     expect(chip('source:funscript').textContent).toBe('Tags from: The script file');
     tick('source:eroscripts');
+    expect(shown()).toEqual([]);
+    setMode('any');
     expect(shown().sort()).toEqual([ALPHA, BRAVO].sort());
+  });
+
+  it('the switch: its label, the mode alone narrows nothing, Clear filters puts it back to All', async () => {
+    await boot();
+    openFilters();
+    const group = tagsSection().querySelector('.library__tag-mode');
+    expect(group.getAttribute('role')).toBe('radiogroup');
+    expect(group.getAttribute('aria-label')).toBe('Show videos with');
+    expect([...group.querySelectorAll('label')].map((l) => l.textContent)).toEqual(['All of these', 'Any of these']);
+    const before = shown().length;
+    setMode('any');
+    expect(shown()).toHaveLength(before);
+    tick('tag:content:pov');
+    tick('tag:content:cosplay');
+    expect(shown().sort()).toEqual([ALPHA, BRAVO, CHARLIE].sort());
+    lib._clearAllFilters();
+    expect(modeRadio('all').checked).toBe(true);
+    expect(lib._tagFilterState().mode).toBe('all');
   });
 
   it('the find box narrows the rows; nothing found says so', async () => {
@@ -323,7 +357,7 @@ describe('the Tags section of the Filters picker', () => {
 });
 
 describe('what the Tags filter leaves alone', () => {
-  it('search does not match tags (Dave\'s answer 4)', async () => {
+  it('search does not match tags (Dave\'s answer 4) while "Search also finds tags" is off (the default)', async () => {
     await boot();
     const input = container.querySelector('.library__search-input');
     input.value = 'cosplay';
@@ -331,6 +365,38 @@ describe('what the Tags filter leaves alone', () => {
     await new Promise((r) => setTimeout(r, 150));
     expect(shown()).not.toContain(CHARLIE);
     expect(shown()).toEqual([]);
+  });
+
+  // Forum #486 (Dave 2026-12-04: "Opt-in setting").
+  it('with "Search also finds tags" on, a tag label finds its videos; a name still ranks first', async () => {
+    await boot({ library: { searchTags: true } });
+    const input = container.querySelector('.library__search-input');
+    input.value = 'cosplay';
+    input.dispatchEvent(new Event('input'));
+    await new Promise((r) => setTimeout(r, 150));
+    expect(shown()).toEqual([CHARLIE]);
+    // "the handy": Alpha's post tag and Charlie's own (the display label).
+    input.value = 'the handy';
+    input.dispatchEvent(new Event('input'));
+    await new Promise((r) => setTimeout(r, 150));
+    expect(shown().sort()).toEqual([ALPHA, CHARLIE].sort());
+    // A name match comes before a tag match: "Bravo" is a name, nobody's tag.
+    input.value = 'bravo';
+    input.dispatchEvent(new Event('input'));
+    await new Promise((r) => setTimeout(r, 150));
+    expect(shown()[0]).toBe(BRAVO);
+  });
+
+  it('turning the setting on re-runs a search already on screen', async () => {
+    await boot();
+    const input = container.querySelector('.library__search-input');
+    input.value = 'cosplay';
+    input.dispatchEvent(new Event('input'));
+    await new Promise((r) => setTimeout(r, 150));
+    expect(shown()).toEqual([]);
+    ds.set('library.searchTags', true);
+    await new Promise((r) => setTimeout(r, 50));
+    expect(shown()).toEqual([CHARLIE]);
   });
 
   it('is not remembered: nothing is written to the store, and a new library starts with no tag filter (answer 5)', async () => {
@@ -521,5 +587,301 @@ describe('the video options dialog\'s Tags section, from the library', () => {
     delete window.app;
     expect(hooks.checkSession).toBeUndefined();
     expect(await hooks.sessionExpired()).toBeUndefined();
+  });
+});
+
+// Forum #486 (ZeroScripts; Dave 2026-12-04): add or remove tags on all the
+// selected videos (Select mode > "Tags…", bulk-tags-modal.js).
+describe('bulk tag editing from Select mode', () => {
+  const modal = () => document.querySelector('.bulk-tags');
+  const rowOf = (key) => modal()?.querySelector(`.bulk-tags__row[data-tag-key="${key}"]`);
+  const undoButtons = () => [...document.querySelectorAll('#toast-container .update-toast__btn')];
+  async function openFor(paths) {
+    if (!document.getElementById('toast-container')) {
+      const tc = document.createElement('div');
+      tc.id = 'toast-container';
+      document.body.appendChild(tc);
+    }
+    container.querySelector('.library__select-mode-btn').click();
+    for (const p of paths) lib._selectedPaths.add(p);
+    lib._repaintSelection?.();
+    container.querySelector('.library__selection-action[data-action="tags"]').click();
+    for (let i = 0; i < 20 && !modal(); i++) await flush();
+    expect(modal(), 'the Tags dialog opened').toBeTruthy();
+  }
+
+  it('lists the selection’s tags with "on X of N"; Add adds to all, one Undo puts every video back', async () => {
+    await boot();
+    await openFor([ALPHA, CHARLIE]);
+    expect(modal().querySelector('.modal-title, h2')?.textContent || '').toContain('2 videos');
+    expect(rowOf('device:the-handy').querySelector('.bulk-tags__count').textContent).toBe('on 2 of 2');
+    expect(rowOf('content:cosplay').querySelector('.bulk-tags__count').textContent).toBe('on 1 of 2');
+    expect(rowOf('device:the-handy').querySelector('.bulk-tags__add-all')).toBeNull();
+
+    const input = modal().querySelector('.bulk-tags__input');
+    input.value = 'solo';
+    input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+    expect(ds.get('library.userTags')[ALPHA]).toEqual(['pov', 'solo']);
+    expect(ds.get('library.userTags')[CHARLIE]).toEqual(['the handy', 'cosplay', 'solo']);
+    expect(rowOf('content:solo').querySelector('.bulk-tags__count').textContent).toBe('on 2 of 2');
+    expect(input.value).toBe('');
+
+    undoButtons().at(-1).click();
+    expect(ds.get('library.userTags')[ALPHA]).toEqual(['pov']);
+    expect(ds.get('library.userTags')[CHARLIE]).toEqual(['the handy', 'cosplay']);
+    expect(rowOf('content:solo')).toBeNull();
+  });
+
+  it('Add to all gives a tag to the videos that lack it; Remove takes it off every one (hidden where a post gives it)', async () => {
+    await boot();
+    await openFor([ALPHA, CHARLIE]);
+    rowOf('content:cosplay').querySelector('.bulk-tags__add-all').click();
+    expect(ds.get('library.userTags')[ALPHA]).toEqual(['pov', 'cosplay']);
+    expect(rowOf('content:cosplay').querySelector('.bulk-tags__count').textContent).toBe('on 2 of 2');
+
+    // "the handy": Charlie's own copy, Alpha's from its EroScripts post.
+    rowOf('device:the-handy').querySelector('.bulk-tags__remove').click();
+    expect(ds.get('library.userTags')[CHARLIE]).toEqual(['cosplay']);
+    expect(ds.get('library.hiddenTags')[ALPHA]).toEqual(['device:the-handy']);
+    expect(rowOf('device:the-handy')).toBeNull();
+    // The grid follows: Alpha no longer shows under that tag.
+    // The library's index follows: neither video has the tag now.
+    const index = lib._tagIndexMemo().get().index;
+    for (const p of [ALPHA, CHARLIE]) expect((index.get(p) || []).map((t) => t.key)).not.toContain('device:the-handy');
+    library_closeBulk();
+  });
+
+  it('an empty tag says so and writes nothing; Done closes and ends Select mode only after a change', async () => {
+    await boot();
+    await openFor([BRAVO]);
+    const input = modal().querySelector('.bulk-tags__input');
+    input.value = '   ';
+    modal().querySelector('.bulk-tags__add').click();
+    const note = modal().querySelector('.bulk-tags__note');
+    expect(note.hidden).toBe(false);
+    expect(note.textContent).toBe(EN.videoOptions.tags.live.reason.empty);
+    expect(setSetting).not.toHaveBeenCalled();
+    modal().querySelector('.bulk-tags__done').click();
+    for (let i = 0; i < 10 && modal(); i++) await flush();
+    expect(modal()).toBeNull();
+    expect(lib._selectMode).toBe(true);
+  });
+
+  function library_closeBulk() {
+    modal()?.querySelector('.bulk-tags__done')?.click();
+  }
+});
+
+// Forum #486 (Dave 2026-12-04): "too fast for my device" in the Filters picker.
+describe('the Device speed filter', () => {
+  const sec = () => pop().querySelector('.library__picker-section--speedfit');
+  const pick = (name, value) => {
+    const r = sec().querySelector(`input[name="${name}"][value="${value}"]`);
+    r.checked = true;
+    r.dispatchEvent(new Event('change', { bubbles: true }));
+  };
+  async function bootWithShares() {
+    await boot();
+    const byPath = new Map(lib._videos.map((v) => [v.path, v]));
+    // Alpha: slow; Bravo: 40% of moving time over Handy 2's top, 2% over the Pro's; Echo A: not known yet.
+    byPath.get(ALPHA).overCap = { 320: 0, 360: 0, 364: 0, 640: 0 };
+    byPath.get(BRAVO).overCap = { 320: 400, 360: 20, 364: 10, 640: 0 };
+    lib._fetchSpeedSharesInBackground = async () => {};
+    openFilters();
+  }
+
+  it('off by default; picking a device keeps the scripts it can play, with a chip and the badge', async () => {
+    await bootWithShares();
+    expect(sec().querySelector('input[name="library-filter-speedfit-device"][value=""]').checked).toBe(true);
+    expect(sec().querySelector('input[name="library-filter-speedfit-show"][value="fits"]').disabled).toBe(true);
+    pick('library-filter-speedfit-device', 'handy2');
+    expect(shown()).toEqual([ALPHA]);
+    expect(chip('speed-fit').textContent).toBe('Fits Handy 2');
+    expect(container.querySelector('#library-filters-badge').textContent).toBe('1');
+    expect(sec().querySelector('input[name="library-filter-speedfit-show"][value="fits"]').disabled).toBe(false);
+  });
+
+  it('too fast, the Pro, and the percent; the chip’s × and Clear filters turn it off', async () => {
+    await bootWithShares();
+    pick('library-filter-speedfit-device', 'handy2');
+    pick('library-filter-speedfit-show', 'tooFast');
+    expect(shown()).toEqual([BRAVO]);
+    expect(chip('speed-fit').textContent).toBe('Too fast for Handy 2');
+    pick('library-filter-speedfit-device', 'handy2Pro');
+    expect(shown()).toEqual([]);                      // 2% over the Pro is within 5%
+    const pct = sec().querySelector('.library__speedfit-percent-input');
+    pct.value = '1';
+    pct.dispatchEvent(new Event('change', { bubbles: true }));
+    expect(shown()).toEqual([BRAVO]);
+    chip('speed-fit').querySelector('button, .filter-chip__close')?.click?.();
+    if (chip('speed-fit')) chip('speed-fit').click();
+    expect(chip('speed-fit')).toBeUndefined();
+    expect(shown().length).toBe(ALL.length);
+    pick('library-filter-speedfit-device', 'handy1');
+    lib._clearAllFilters();
+    expect(lib._speedFitState().device).toBeNull();
+    expect(sec().querySelector('input[name="library-filter-speedfit-device"][value=""]').checked).toBe(true);
+  });
+
+  it('the overclocked Pro has a translated name', async () => {
+    await bootWithShares();
+    const labels = [...sec().querySelectorAll('input[name="library-filter-speedfit-device"]')].map((r) => r.closest('label').textContent);
+    expect(labels).toEqual(['Any device (off)', 'Handy 2', 'Handy 2 Pro', 'Handy 1', 'Handy 2 Pro (overclocked)']);
+  });
+});
+
+describe('the Device speed filter fills in shares it does not have yet', () => {
+  it('turning it on asks the backend once; arriving shares are cached and the grid follows', async () => {
+    await boot();
+    const before = window.funsync;
+    const shares = { 320: 0, 360: 0, 364: 0, 640: 0 };
+    const getSpeedStats = vi.fn(async () => ({
+      [ALPHA_OWN]: { avgSpeed: 120, maxSpeed: 200, overCap: shares },
+      [BRAVO_OWN]: { avgSpeed: 300, maxSpeed: 500, overCap: { 320: 600, 360: 500, 364: 500, 640: 0 } },
+    }));
+    window.funsync = { ...(before || {}), getSpeedStats };
+    try {
+      openFilters();
+      const r = pop().querySelector('.library__picker-section--speedfit input[name="library-filter-speedfit-device"][value="handy2"]');
+      r.checked = true;
+      r.dispatchEvent(new Event('change', { bubbles: true }));
+      expect(shown()).toEqual([]);              // nothing known yet
+      for (let i = 0; i < 20 && shown().length === 0; i++) await flush();
+      expect(getSpeedStats).toHaveBeenCalled();
+      expect(shown()).toEqual([ALPHA]);
+      expect(ds.get('library.speedStatsCache')[BRAVO_OWN].overCap).toEqual({ 320: 600, 360: 500, 364: 500, 640: 0 });
+    } finally {
+      window.funsync = before;
+    }
+  });
+});
+
+// Forum #486 (ZeroScripts: "A tag manager: rename, merge and alias tags, and
+// treat a creator's handles as one"; Dave 2026-12-04).
+describe('the tag manager', () => {
+  const tm = () => [...document.querySelectorAll('.tag-manager')].find((p) => !p.classList.contains('tag-manager--pick'));
+  const rowOf = (key) => tm()?.querySelector(`.tag-manager__row[data-tag-key="${key}"]`);
+  const topPanel = () => [...document.querySelectorAll('.modal-overlay')].at(-1);
+  const until = async (cond) => { for (let i = 0; i < 30 && !cond(); i++) await flush(); return cond(); };
+  async function openManager() {
+    if (!document.getElementById('toast-container')) {
+      const tc = document.createElement('div');
+      tc.id = 'toast-container';
+      document.body.appendChild(tc);
+    }
+    openFilters();
+    tagsSection().querySelector('.library__tag-manage').click();
+    expect(await until(() => !!tm())).toBe(true);
+  }
+
+  it('lists every tag with how many videos have it, most first', async () => {
+    await boot();
+    await openManager();
+    const rows = [...tm().querySelectorAll('.tag-manager__row')].map((r) => [r.dataset.tagKey, r.querySelector('.tag-manager__count').textContent]);
+    // Two videos each, then by label.
+    expect(rows.slice(0, 2)).toEqual([['content:pov', '2 videos'], ['device:the-handy', '2 videos']]);
+    expect(rows.map((r) => r[0])).toEqual(expect.arrayContaining(['content:pov', 'content:cosplay', 'vr:non-vr']));
+    // A name the row cuts short has its whole text on hover (German, manual
+    // test 2026-12-04).
+    const name = rowOf('content:pov').querySelector('.tag-manager__name');
+    expect(name.title).toBe(name.textContent);
+  });
+
+  it('lists only aliases the engine reads, an unseen target as written', async () => {
+    await boot();
+    ds.set('library.tagSettings', { aliases: { a: null, b: { x: 1 }, c: '', d: 'Good Name', e: 'performer:Ann Lee' }, hidden: [], facetOverrides: {} });
+    await openManager();
+    const list = [...tm().querySelectorAll('.tag-manager__alias')].map((li) => [li.dataset.aliasFrom, li.textContent]);
+    expect(list.map((r) => r[0])).toEqual(['d', 'e']);
+    expect(list[0][1]).toContain('Good Name');
+    expect(list[1][1]).toContain('Ann Lee');
+  });
+
+  it('gives the focus to Filters when it closes (its opener went with the picker)', async () => {
+    await boot();
+    await openManager();
+    tm().querySelector('.tag-manager__done').click();
+    expect(await until(() => !tm() && document.activeElement?.id === 'library-filters-btn')).toBe(true);
+  });
+
+  it('Rename… renames the tag for every video and source; Take off puts it back', async () => {
+    await boot();
+    await openManager();
+    rowOf('content:pov').querySelector('.tag-manager__rename').click();
+    expect(await until(() => !!topPanel()?.querySelector('.modal-input'))).toBe(true);
+    topPanel().querySelector('.modal-input').value = 'Point of view';
+    topPanel().querySelector('.modal-btn--primary').click();
+    expect(await until(() => !!rowOf('content:point-of-view'))).toBe(true);
+    expect(ds.get('library.tagSettings').aliases).toEqual({ pov: 'Point of view' });
+    expect(rowOf('content:pov')).toBeNull();
+    expect(rowOf('content:point-of-view').querySelector('.tag-manager__count').textContent).toBe('2 videos');
+    // The name as typed, and the focus on that row's Rename (it fell to
+    // <body> when the list was drawn again: manual test 2026-12-04).
+    expect(rowOf('content:point-of-view').querySelector('.tag-manager__name').textContent).toBe('Point of view');
+    expect(await until(() => document.activeElement === rowOf('content:point-of-view')?.querySelector('.tag-manager__rename'))).toBe(true);
+    // The filter reads the renamed key.
+    expect(lib._tagIndexMemo().get().index.get(ALPHA).map((t) => t.key)).toContain('content:point-of-view');
+    tm().querySelector('.tag-manager__alias[data-alias-from="pov"] .tag-manager__alias-off').click();
+    expect(await until(() => !!rowOf('content:pov'))).toBe(true);
+    expect(ds.get('library.tagSettings').aliases).toEqual({});
+  });
+
+  it('Merge into… joins two tags (one row, the videos of both); its Undo splits them again', async () => {
+    await boot();
+    await openManager();
+    rowOf('content:cosplay').querySelector('.tag-manager__merge').click();
+    const pick = () => document.querySelector('.tag-manager--pick');
+    expect(await until(() => !!pick())).toBe(true);
+    const find = pick().querySelector('.tag-manager__find');
+    find.value = 'pov';
+    find.dispatchEvent(new Event('input'));
+    pick().querySelector('.tag-manager__pick[data-tag-key="content:pov"]').click();
+    expect(await until(() => !rowOf('content:cosplay'))).toBe(true);
+    expect(rowOf('content:pov').querySelector('.tag-manager__count').textContent).toBe('3 videos');
+    [...document.querySelectorAll('#toast-container .update-toast__btn')].at(-1).click();
+    expect(await until(() => !!rowOf('content:cosplay'))).toBe(true);
+    expect(ds.get('library.tagSettings').aliases).toEqual({});
+  });
+
+  it('Hide everywhere and Show again; Group… moves a tag to another group', async () => {
+    await boot();
+    await openManager();
+    rowOf('vr:non-vr').querySelector('.tag-manager__hide').click();
+    expect(await until(() => !rowOf('vr:non-vr'))).toBe(true);
+    expect(ds.get('library.tagSettings').hidden).toEqual(['vr:non-vr']);
+    tm().querySelector('.tag-manager__hidden[data-tag-key="vr:non-vr"] .tag-manager__show').click();
+    expect(await until(() => !!rowOf('vr:non-vr'))).toBe(true);
+
+    rowOf('content:cosplay').querySelector('.tag-manager__group').click();
+    expect(await until(() => !!topPanel()?.querySelector('.modal-list-item[data-id="display"]'))).toBe(true);
+    topPanel().querySelector('.modal-list-item[data-id="display"]').click();
+    expect(await until(() => !!rowOf('display:cosplay'))).toBe(true);
+    expect(ds.get('library.tagSettings').facetOverrides).toEqual({ cosplay: 'display' });
+  });
+});
+
+describe('the tag manager: a tag only you gave', () => {
+  it('offers Remove from all (not Hide everywhere, which never hides your own); Undo puts your copies back', async () => {
+    await boot();
+    if (!document.getElementById('toast-container')) {
+      const tc = document.createElement('div');
+      tc.id = 'toast-container';
+      document.body.appendChild(tc);
+    }
+    openFilters();
+    tagsSection().querySelector('.library__tag-manage').click();
+    for (let i = 0; i < 30 && !document.querySelector('.tag-manager'); i++) await flush();
+    const row = (key) => document.querySelector(`.tag-manager .tag-manager__row[data-tag-key="${key}"]`);
+    // cosplay: Charlie's own tag only. non-vr: from Alpha's post.
+    expect(row('content:cosplay').querySelector('.tag-manager__remove-all')).toBeTruthy();
+    expect(row('content:cosplay').querySelector('.tag-manager__hide')).toBeNull();
+    expect(row('vr:non-vr').querySelector('.tag-manager__hide')).toBeTruthy();
+    row('content:cosplay').querySelector('.tag-manager__remove-all').click();
+    for (let i = 0; i < 20 && row('content:cosplay'); i++) await flush();
+    expect(row('content:cosplay')).toBeNull();
+    expect(ds.get('library.userTags')[CHARLIE]).toEqual(['the handy']);
+    [...document.querySelectorAll('#toast-container .update-toast__btn')].at(-1).click();
+    for (let i = 0; i < 20 && !row('content:cosplay'); i++) await flush();
+    expect(ds.get('library.userTags')[CHARLIE]).toEqual(['the handy', 'cosplay']);
   });
 });

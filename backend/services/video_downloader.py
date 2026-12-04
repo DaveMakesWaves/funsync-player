@@ -157,6 +157,62 @@ def gofile_resolved(resolved) -> Optional[dict]:
     return {"link": link, "name": name, "size": max(0, size), "cookie": cookie}
 
 
+# --- a site behind Cloudflare's check (Dave, 2026-11-29) ----------------------
+#
+# SpankBang (and other tube sites) can answer an app with Cloudflare's "Just a
+# moment..." check instead of the page; in a browser you pass it once and the
+# download works. yt-dlp's only way past is imitating a browser's TLS, which is
+# evading the check, and we don't. Instead the job fails as "challenge", the
+# app opens the page in a window of its own where YOU pass the check, reads
+# the page's own video link and hands it over with the cookies and
+# User-Agent that window sends (electron/site-verify.js): the file comes
+# from the link the site gave the browser that passed.
+
+_CF_TITLES = (b"<title>just a moment", b"<title>attention required! | cloudflare", b"<title>one moment, please")
+
+
+def cloudflare_challenge(status: int, headers, body: bytes | str = b"") -> bool:
+    """Is this answer Cloudflare's check (not the page, and not a plain refusal)?
+    Its `cf-mitigated: challenge` header, or the check page's own title or
+    script on a 403 / 503."""
+    try:
+        mitigated = str((headers or {}).get("cf-mitigated") or "").lower()
+    except AttributeError:
+        mitigated = ""
+    if mitigated == "challenge":
+        return True
+    if status not in (403, 429, 503):
+        return False
+    raw = body.encode("utf-8", "replace") if isinstance(body, str) else bytes(body or b"")
+    low = raw[:65536].lower()
+    return any(t in low for t in _CF_TITLES) or b"challenges.cloudflare.com" in low or b"/cdn-cgi/challenge-platform/" in low
+
+
+_PAGE_LINK_MAX = 4096
+_HEADER_BAD = re.compile(r"[\r\n\x00]")
+
+
+def page_resolved(resolved) -> Optional[dict]:
+    """The app's answer for a page it opened for Cloudflare's check, checked:
+    {link, name, cookie, userAgent, isHls}. The link is the video the page
+    itself gave (http(s) only); the cookie and User-Agent are what that
+    window sends for the link, as headers, never with a line break in them.
+    Else None (the backend fetches nothing else with them)."""
+    if not isinstance(resolved, dict) or resolved.get("via") != "page":
+        return None
+    link = str(resolved.get("link") or "")
+    parsed = urlparse(link)
+    if parsed.scheme not in ("http", "https") or not parsed.hostname or len(link) > _PAGE_LINK_MAX:
+        return None
+    cookie = str(resolved.get("cookie") or "")
+    ua = str(resolved.get("userAgent") or "")
+    if len(cookie) > 8192 or len(ua) > 512 or _HEADER_BAD.search(cookie) or _HEADER_BAD.search(ua) or _HEADER_BAD.search(link):
+        return None
+    name = str(resolved.get("name") or "")[:300]
+    is_hls = resolved.get("isHls") is True or ".m3u8" in parsed.path.lower()
+    return {"link": link, "name": name, "cookie": cookie, "userAgent": ua, "isHls": is_hls}
+
+
 def classify(url: str) -> dict:
     """What a link is, for the post view: {url, kind, host, supported}.
 
@@ -311,6 +367,12 @@ class Job:
         self.resumable = False
         self._hint = ""
         self._gofile = None
+        # Cloudflare's check passed in the app's window: the page's own video
+        # link with that window's cookies and User-Agent (page_resolved). Never
+        # saved; `_via_page` is, so one brought back after a restart asks the
+        # app again (its window usually passes at once: the clearance is kept).
+        self._page = None
+        self._via_page = False
         # The renderer's own note on the job (the post, its script, the tags to
         # record when the video lands), kept with it so a download that comes
         # back after FunSync closed still finishes as its post's (2026-11-25).
@@ -342,10 +404,21 @@ class Job:
             "stalledFor": self.stalled_for(),
             "stopping": self.stopping(),
             # A Gofile link's file link and guest cookie are never saved: one
-            # brought back after a restart is looked up again on Resume.
-            "needsResolve": self.host == "gofile" and not self._gofile,
+            # brought back after a restart is looked up again on Resume. A
+            # page behind Cloudflare's check: the app's window, on Resume.
+            "needsResolve": self.resolve_with() is not None,
+            "resolveWith": self.resolve_with(),
             "meta": self.meta,
         }
+
+    def resolve_with(self) -> Optional[str]:
+        """What the app must look up before a Resume: 'gofile', 'page' (open
+        the page for Cloudflare's check) or None."""
+        if self.host == "gofile" and not self._gofile:
+            return "gofile"
+        if not self._page and (self.error == "challenge" or self._via_page):
+            return "page"
+        return None
 
     def to_record(self) -> dict:
         """What the saved list keeps (never the Gofile cookie)."""
@@ -355,7 +428,7 @@ class Job:
             "bytes": self.bytes, "total": self.total, "created": self.created,
             "error": self.error, "message": self.message[:300], "interrupted": self.interrupted,
             "finalPath": self.final_path, "partPath": self.part_path,
-            "hint": self._hint, "meta": self.meta,
+            "hint": self._hint, "meta": self.meta, "viaPage": self._via_page,
         }
 
     def partial_bytes(self) -> int:
@@ -463,6 +536,7 @@ def restore_job(rec) -> Optional[Job]:
         pass
     job._hint = str(rec.get("hint") or "")[:300]
     job.meta = clean_meta(rec.get("meta"))
+    job._via_page = rec.get("viaPage") is True
     final, part = str(rec.get("finalPath") or ""), str(rec.get("partPath") or "")
     if final and part == final + ".part" and _inside(final, job.dest_dir):
         job.final_path, job.part_path = os.path.abspath(final), os.path.abspath(part)
@@ -482,8 +556,9 @@ def restore_job(rec) -> Optional[Job]:
         job.status = "paused"
         job.interrupted = was in _RUNNING or rec.get("interrupted") is True
     job.bytes = job.partial_bytes()
-    # A folder that was gone can be tried again once it is back.
-    job.resumable = job.has_partial() or (job.status == "error" and job.error == "badFolder")
+    # A folder that was gone can be tried again once it is back; a site that
+    # asked for Cloudflare's check, once it is passed in the app's window.
+    job.resumable = job.has_partial() or (job.status == "error" and job.error in ("badFolder", "challenge"))
     if was == "error" and not job.resumable:
         return None
     return job
@@ -764,6 +839,12 @@ class DownloadManager:
             job._gofile = gofile_resolved(resolved)
             if not job._gofile:
                 raise DownloadError("needsApp")
+        elif job.resolve_with() == "page":
+            # Cloudflare's check, passed in the app's window: the page's link.
+            job._page = page_resolved(resolved)
+            if not job._page:
+                raise DownloadError("challenge")
+            job._via_page = True
         job._pause.clear()
         job._cancel.clear()
         job.status, job.error, job.message, job.finished, job.speed = "queued", "", "", 0.0, 0.0
@@ -796,7 +877,9 @@ class DownloadManager:
             try:
                 job.status = "resolving"
                 kind, host = info["kind"], info["host"]
-                if host == "pixeldrain":
+                if getattr(job, "_page", None):
+                    self._page_video(job)
+                elif host == "pixeldrain":
                     self._pixeldrain(job)
                 elif host == "mega":
                     self._mega(job)
@@ -838,8 +921,10 @@ class DownloadManager:
             remove_partials(*job._leftovers)
         # Paused, or failed part-way: what is on disk can be continued. A folder
         # that went away can be tried again once it is back (Resume checks it).
+        # A site that asked for Cloudflare's check: Resume once it is passed in
+        # the app's window (resolve_with 'page').
         job.resumable = (job.status in ("paused", "error") and job.has_partial()) or (
-            job.status == "error" and job.error == "badFolder")
+            job.status == "error" and job.error in ("badFolder", "challenge"))
         self._save()
 
     def _stream_to_file(self, job: Job, client: httpx.Client, url: str, ext: str,
@@ -974,6 +1059,40 @@ class DownloadManager:
         with self._client_factory() as client:
             self._stream_to_file(job, client, g["link"], _ext_of(g["name"]) or ".mp4", headers={"Cookie": g["cookie"]})
 
+    def _page_is_challenge(self, url: str) -> bool:
+        """One GET of the page: does Cloudflare answer it with its check?
+        Never raises (a failure to look is a plain 'denied')."""
+        try:
+            with self._client_factory() as client:
+                r = client.get(url)
+                return cloudflare_challenge(r.status_code, r.headers, r.content[:65536])
+        except Exception:
+            return False
+
+    # A page behind Cloudflare's check, passed in the app's window: the video
+    # link the page itself gave, fetched with that window's cookies and
+    # User-Agent (Cloudflare ties its clearance to them), from the page.
+    def _page_video(self, job: Job):
+        p = job._page
+        job.name = p["name"] or job.name
+        headers = {"User-Agent": p["userAgent"] or USER_AGENT, "Referer": job.url}
+        if p["cookie"]:
+            headers["Cookie"] = p["cookie"]
+        try:
+            job.check()
+            if p["isHls"]:
+                self._ytdlp(job, url=p["link"], headers=headers)
+            else:
+                with self._client_factory() as client:
+                    self._stream_to_file(job, client, p["link"], _ext_of(urlparse(p["link"]).path) or ".mp4", headers=headers)
+        except Cancelled:
+            raise
+        except BaseException:
+            # The link (signed, short-lived) or the clearance may be what
+            # failed: a Resume asks the app's window again.
+            job._page = None
+            raise
+
     def _direct(self, job: Job):
         job.name = os.path.basename(urlparse(job.url).path)
         with self._client_factory() as client:
@@ -1073,7 +1192,7 @@ class DownloadManager:
         self._ytdlp(job, video["streamUrl"])
 
     # gofile, yandex disk and (opt-in) tube sites; faptap's stream.
-    def _ytdlp(self, job: Job, url: str | None = None):
+    def _ytdlp(self, job: Job, url: str | None = None, headers: dict | None = None):
         import yt_dlp
 
         source = url or job.url
@@ -1116,7 +1235,7 @@ class DownloadManager:
             # A stalled read gives up after this, so a cancel waiting for the
             # next progress call is never held longer (2026-11-22).
             "socket_timeout": 15,
-            "http_headers": {"User-Agent": USER_AGENT},
+            "http_headers": {"User-Agent": USER_AGENT, **(headers or {})},
         }
         try:
             from services.ffmpeg import FFMPEG
@@ -1146,10 +1265,15 @@ class DownloadManager:
                     raise Cancelled()
                 text = str(e)
                 low = text.lower()
-                code = ("login" if "login" in low or "sign in" in low or "account" in low else
+                code = ("challenge" if "cloudflare" in low and "challenge" in low else
+                        "login" if "login" in low or "sign in" in low or "account" in low else
                         "notFound" if "404" in low or "not found" in low or "unavailable" in low else
                         "denied" if "403" in low or "forbidden" in low else
                         "geo" if "geo" in low or "country" in low else "failed")
+                # A refusal of the page itself: is it Cloudflare's check (pass
+                # it in the app's window), or a plain no? One look at the page.
+                if url is None and (code == "denied" or "http error 503" in low) and self._page_is_challenge(job.url):
+                    code = "challenge"
                 raise DownloadError(code, text)
             if not job.path or not os.path.isfile(job.path):
                 raise DownloadError("failed", "yt-dlp reported no file")

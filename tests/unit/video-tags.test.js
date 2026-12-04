@@ -292,7 +292,7 @@ describe('effectiveTags: labels, sources, refs and order', () => {
     expect(tag.sources).toEqual(['user', 'stash', 'funscript', 'eroscripts']);
     expect(tag.label).toBe('BLOW_JOB');
     expect(tag.refs).toEqual([{ source: 'stash', id: 't9' }]);
-    expect(SOURCE_ORDER).toEqual(['user', 'stash', 'stashbox', 'funscript', 'eroscripts']);
+    expect(SOURCE_ORDER).toEqual(['user', 'stash', 'stashbox', 'folder', 'funscript', 'eroscripts']);
     expect(Object.values(TAG_SOURCES).sort()).toEqual([...SOURCE_ORDER].sort());
   });
 
@@ -551,5 +551,39 @@ describe('tagIndex', () => {
     const index = tagIndex([{ path: V }], { user: { [V]: ['a', 'b'] } }, { hidden: { [V]: ['a'] } });
     expect(keys(index.get(V))).toEqual(['content:b']);
     expect(tagIndex(undefined, {})).toEqual(new Map());
+  });
+});
+
+// The tag manager's Rename / Merge store an alias whose text is the tag's new
+// name. Aliases map keys (lowercase slugs), so "POV" showed "pov" and a
+// rename that changed only the case showed nothing (manual test 2026-12-04).
+describe('a name your alias gives a tag', () => {
+  const labelsOf = (tags) => Object.fromEntries(tags.map((t) => [t.key, t.label]));
+
+  it('is the label, over every source spelling, also for a case-only rename', () => {
+    const rules = compileTagRules({ aliases: { pov: 'POV', duo: 'POV', 'fresh-tag': 'Renamed tag' } });
+    const tags = effectiveTags(V, {
+      user: { [V]: ['pov', 'fresh tag'] },
+      funscript: { [S]: { tags: ['Pov', 'duo'] } },
+    }, { scriptPath: S, rules });
+    expect(labelsOf(tags)).toEqual({ 'content:pov': 'POV', 'content:renamed-tag': 'Renamed tag' });
+  });
+
+  it('names a tag in another group (performer:Jane Doe)', () => {
+    const rules = compileTagRules({ aliases: { jd: 'performer:Jane Doe' } });
+    expect(labelsOf(effectiveTags(V, { user: { [V]: ['jd'] } }, { rules }))).toEqual({ 'performer:jane-doe': 'Jane Doe' });
+  });
+
+  it('text that says no more than the key keeps the source spelling', () => {
+    const rules = compileTagRules({ aliases: { bj: 'blowjob', cosplay: 'cosplay outfits' } });
+    const tags = effectiveTags(V, { funscript: { [S]: { tags: ['Blowjob', 'bj', 'Cosplay Outfits', 'cosplay'] } } }, { scriptPath: S, rules });
+    expect(labelsOf(tags)).toEqual({ 'content:blowjob': 'Blowjob', 'content:cosplay-outfits': 'Cosplay Outfits' });
+  });
+
+  it('the first alias naming a tag wins; the bundled table names nothing', () => {
+    const rules = compileTagRules({ aliases: { a: 'Shared Name', b: 'SHARED NAME' } });
+    expect(rules.aliasNames.get(':shared-name')).toBe('Shared Name');
+    expect(compileTagRules().aliasNames).toBeUndefined();
+    expect(compileTagRules({ aliases: { x: 'plain' } }).aliasNames).toBeUndefined();
   });
 });

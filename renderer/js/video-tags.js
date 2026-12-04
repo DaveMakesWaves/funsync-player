@@ -91,6 +91,7 @@ export const TAG_SOURCES = Object.freeze({
   USER: 'user',             // your own tags (plan: library.userTags[videoPath])
   STASH: 'stash',           // a linked Stash server (stash-tags.js stashTagRecords, from main's stash/library.json)
   STASHBOX: 'stashbox',     // StashDB and the other stash-boxes (library.stashboxMeta), later
+  FOLDER: 'folder',         // the video's folder names (folder-tags.js; two opt-in switches, forum #486)
   FUNSCRIPT: 'funscript',   // the funscript file's own metadata (scriptMetaCache[funscriptPath])
   EROSCRIPTS: 'eroscripts', // the post the script came from (library.scriptTags[videoPath])
 });
@@ -98,10 +99,10 @@ export const TAG_SOURCES = Object.freeze({
 /**
  * Source precedence. A tag lists its sources in this order, and the first
  * source in it that gave the tag supplies the label: what you typed, then a
- * curated name (Stash, stash-box), then the file's own spelling, then the
- * forum's slug.
+ * curated name (Stash, stash-box), then your folder's spelling (folder
+ * names, opt-in), then the file's own spelling, then the forum's slug.
  */
-export const SOURCE_ORDER = Object.freeze(['user', 'stash', 'stashbox', 'funscript', 'eroscripts']);
+export const SOURCE_ORDER = Object.freeze(['user', 'stash', 'stashbox', 'folder', 'funscript', 'eroscripts']);
 
 /**
  * Facets in display order. The first eight are EroScripts' tag groups (VR,
@@ -469,6 +470,26 @@ export function compileTagRules(settings = {}, layers = undefined) {
     }
   }
   const rules = { slugAliases, keyAliases, facetOf, patterns: TABLE_PATTERNS };
+  // The text YOUR aliases point at is the tag's name (the tag manager's
+  // Rename / Merge, forum #486): an alias maps keys, which are lowercase
+  // slugs, so a rename to "POV" or "Renamed tag" showed "pov" / "renamed
+  // tag", and a rename that changed only the case showed nothing (manual
+  // test 2026-12-04). Only text that says more than the key does: "POV",
+  // "Renamed tag"; not "blowjob" or "cosplay outfits", which would put a
+  // source's own "Blowjob" back to lower case. The first alias naming a key
+  // wins (a rename re-points every alias into the tag, so they agree). The
+  // bundled table's are slugs.
+  if (isPlainObject(settings?.aliases)) {
+    const aliasNames = new Map();
+    for (const to of Object.values(settings.aliases)) {
+      if ((typeof to !== 'string' && typeof to !== 'number') || !isWellFormedText(String(to))) continue;
+      const p = parseLoose(to);
+      if (!p?.text || p.text === p.value || p.text === deslug(p.value)) continue;
+      const at = `${p.facet && p.facet !== DEFAULT_FACET ? p.facet : ''}:${IDENTITY_FACET_SET.has(p.facet) ? withoutMark(p.value) : p.value}`;
+      if (!aliasNames.has(at)) aliasNames.set(at, p.text);
+    }
+    if (aliasNames.size) rules.aliasNames = aliasNames;
+  }
   const stash = layers?.stash;
   if (stash && typeof stash === 'object') {
     // The same rules without the Stash layer (sn-fixup, 2026-11-19, SN-R1):
@@ -678,8 +699,16 @@ function resolveEntry(entry, rules, nameIds = rules?.nameIds) {
   // canonical value, de-slugged; a length stays as its numbers (the UI adds
   // the translated unit).
   const ownSpelling = entry.source !== TAG_SOURCES.EROSCRIPTS || NAME_FACET_SET.has(parsed.facet);
+  // A name you gave the tag (an alias of yours points at it) wins over every
+  // source's spelling; not a length (numbers), not a kept Stash identity.
+  const aliasName = rules.aliasNames && !identity && resolved.facet !== 'length'
+    ? (rules.aliasNames.get(`${resolved.facet === DEFAULT_FACET ? '' : resolved.facet}:${resolved.value}`)
+      ?? rules.aliasNames.get(`:${resolved.value}`))
+    : undefined;
   let label;
-  if (ownSpelling && parsed.value === resolved.value && parsed.text) {
+  if (aliasName) {
+    label = aliasName;
+  } else if (ownSpelling && parsed.value === resolved.value && parsed.text) {
     label = parsed.text;
   } else {
     // sn-tags: a tag Stash names (its aliases on) shows Stash's spelling.
@@ -777,6 +806,12 @@ const SOURCE_READERS = {
   user(record) {
     const list = Array.isArray(record) ? record : asList(record?.tags);
     return list.map((item) => itemEntry('user', item));
+  },
+  // Folder names (folder-tags.js folderTagsOf): plain text, as typed tags,
+  // except that a name prefix ("performer:...") counts only in your own.
+  folder(record) {
+    const list = Array.isArray(record) ? record : asList(record?.tags);
+    return list.filter((item) => typeof item === 'string').map((item) => itemEntry('folder', item));
   },
   stash(record) {
     return namedRecordEntries('stash', record);

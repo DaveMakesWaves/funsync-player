@@ -1,0 +1,238 @@
+{
+ "note": "renderer/js/device-fit.js overCapShares and backend/routes/media.py _compute_over_cap must give these (forum #486)",
+ "cases": [
+  {
+   "name": "no actions",
+   "actions": [],
+   "expect": {
+    "320": 0,
+    "360": 0,
+    "364": 0,
+    "640": 0
+   }
+  },
+  {
+   "name": "one action",
+   "actions": [
+    {
+     "at": 0,
+     "pos": 0
+    }
+   ],
+   "expect": {
+    "320": 0,
+    "360": 0,
+    "364": 0,
+    "640": 0
+   }
+  },
+  {
+   "name": "holds only",
+   "actions": [
+    {
+     "at": 0,
+     "pos": 50
+    },
+    {
+     "at": 1000,
+     "pos": 50
+    },
+    {
+     "at": 2000,
+     "pos": 50
+    }
+   ],
+   "expect": {
+    "320": 0,
+    "360": 0,
+    "364": 0,
+    "640": 0
+   }
+  },
+  {
+   "name": "slow: 100 u/s",
+   "actions": [
+    {
+     "at": 0,
+     "pos": 0
+    },
+    {
+     "at": 1000,
+     "pos": 100
+    },
+    {
+     "at": 2000,
+     "pos": 0
+    }
+   ],
+   "expect": {
+    "320": 0,
+    "360": 0,
+    "364": 0,
+    "640": 0
+   }
+  },
+  {
+   "name": "exactly 320 u/s is not over",
+   "actions": [
+    {
+     "at": 0,
+     "pos": 0
+    },
+    {
+     "at": 250,
+     "pos": 80
+    }
+   ],
+   "expect": {
+    "320": 0,
+    "360": 0,
+    "364": 0,
+    "640": 0
+   }
+  },
+  {
+   "name": "half at 400 u/s, half at 100 u/s",
+   "actions": [
+    {
+     "at": 0,
+     "pos": 0
+    },
+    {
+     "at": 250,
+     "pos": 100
+    },
+    {
+     "at": 1250,
+     "pos": 0
+    },
+    {
+     "at": 1500,
+     "pos": 100
+    }
+   ],
+   "expect": {
+    "320": 333,
+    "360": 333,
+    "364": 333,
+    "640": 0
+   }
+  },
+  {
+   "name": "a 700 u/s snap in slow strokes",
+   "actions": [
+    {
+     "at": 0,
+     "pos": 0
+    },
+    {
+     "at": 1000,
+     "pos": 100
+    },
+    {
+     "at": 1100,
+     "pos": 30
+    },
+    {
+     "at": 3000,
+     "pos": 90
+    }
+   ],
+   "expect": {
+    "320": 33,
+    "360": 33,
+    "364": 33,
+    "640": 33
+   }
+  },
+  {
+   "name": "mixed 350 / 362 / 500 u/s",
+   "actions": [
+    {
+     "at": 0,
+     "pos": 0
+    },
+    {
+     "at": 200,
+     "pos": 70
+    },
+    {
+     "at": 400,
+     "pos": 0
+    },
+    {
+     "at": 600,
+     "pos": 72.4
+    },
+    {
+     "at": 800,
+     "pos": 0
+    },
+    {
+     "at": 1000,
+     "pos": 100
+    }
+   ],
+   "expect": {
+    "320": 1000,
+    "360": 600,
+    "364": 200,
+    "640": 0
+   }
+  },
+  {
+   "name": "time going back and zero dt are skipped",
+   "actions": [
+    {
+     "at": 0,
+     "pos": 0
+    },
+    {
+     "at": 0,
+     "pos": 100
+    },
+    {
+     "at": 500,
+     "pos": 0
+    },
+    {
+     "at": 400,
+     "pos": 100
+    },
+    {
+     "at": 900,
+     "pos": 0
+    }
+   ],
+   "expect": {
+    "320": 0,
+    "360": 0,
+    "364": 0,
+    "640": 0
+   }
+  },
+  {
+   "name": "rounding half up (1/2000)",
+   "actions": [
+    {
+     "at": 0,
+     "pos": 0
+    },
+    {
+     "at": 1,
+     "pos": 1
+    },
+    {
+     "at": 2000,
+     "pos": 2
+    }
+   ],
+   "expect": {
+    "320": 1,
+    "360": 1,
+    "364": 1,
+    "640": 1
+   }
+  }
+ ]
+}

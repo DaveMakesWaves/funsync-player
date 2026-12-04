@@ -21,6 +21,7 @@
 // don't recognise, the bundle fetch fails and we fall back to 'en'.
 
 import { IntlMessageFormat } from './vendor/intl-messageformat.iife.js';
+import { applyRemoteStyle } from './holiday.js';
 
 const DEFAULT_LOCALE = 'en';
 
@@ -163,12 +164,46 @@ export async function initWebRemoteI18n() {
       // Applied here (the one guaranteed pre-render await) so the first
       // paint is already themed — same rule as the locale itself.
       applyRemoteTheme(body && body.theme);
+      // The desktop's Interface style (Classic / Modern / Holiday) and
+      // Holiday's snow, the same way (2026-12-03; holiday.js).
+      applyRemoteStyle(body && body.style, body && body.snow);
+      // "Search also finds tags" on the desktop (forum #486): read by app.js.
+      _remoteSearchTags = !!(body && body.searchTags === true);
     }
   } catch {
     // Network glitch / endpoint missing → stay on default. Web-remote
     // remains usable; just in English + dark.
   }
   await setLocale(locale);
+}
+
+// The desktop's "Search also finds tags" (forum #486), as /api/remote/locale
+// said at load; false until then and on any failure.
+let _remoteSearchTags = false;
+
+/** Does the phone's search match tags (the desktop's setting at load)? */
+export function remoteSearchTags() { return _remoteSearchTags; }
+
+/**
+ * The desktop's theme, Interface style and "Search also finds tags" again,
+ * for when the phone comes back to the front: they were read only at load,
+ * so a phone left open kept the old ones (manual test 2026-12-04). The
+ * locale is not switched here (the page would need translating again).
+ * @returns {Promise<boolean>} whether "Search also finds tags" changed
+ */
+export async function refreshRemoteDesktopPrefs() {
+  try {
+    const r = await fetch('/api/remote/locale', { cache: 'no-cache' });
+    if (!r.ok) return false;
+    const body = await r.json();
+    applyRemoteTheme(body && body.theme);
+    applyRemoteStyle(body && body.style, body && body.snow);
+    const before = _remoteSearchTags;
+    _remoteSearchTags = !!(body && body.searchTags === true);
+    return before !== _remoteSearchTags;
+  } catch {
+    return false;
+  }
 }
 
 /** Set <html data-theme> + the PWA theme-color meta from the desktop's theme. */
@@ -194,6 +229,7 @@ export function _resetForTests() {
   _enDict = {};
   _compileCache.clear();
   _initialized = false;
+  _remoteSearchTags = false;
 }
 
 export function _setBundlesForTests(locale, bundle, enBundle) {

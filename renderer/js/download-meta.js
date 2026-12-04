@@ -30,7 +30,15 @@ export function downloadMeta({ topic = null, answer = null, script = null, axes 
     title: textOr(title) || textOr(topic?.title) || '',
     topic: pickPost(topic),
     answer: pickPost(answer),
-    script: script && typeof script === 'object' && script.url ? { url: String(script.url), name: textOr(script.name) } : null,
+    // Who posted it, for a script from a reply (forum #486): its tags credit
+    // that user when the download finishes after a restart, as they do now.
+    script: script && typeof script === 'object' && script.url ? {
+      url: String(script.url),
+      name: textOr(script.name),
+      ...(script.from === 'reply' ? { from: 'reply' } : {}),
+      ...(Number.isSafeInteger(script.postNumber) && script.postNumber > 0 ? { postNumber: script.postNumber } : {}),
+      ...(textOr(script.username) ? { username: String(script.username).slice(0, 200) } : {}),
+    } : null,
     axes: (Array.isArray(axes) ? axes : [])
       .filter((a) => a && a.url && a.suffix)
       .slice(0, 12)
@@ -49,7 +57,13 @@ export function infoFromMeta(job) {
   const stem = String(job?.stem || '');
   const dir = String(job?.destDir || '').replace(/[\\/]+$/, '');
   const sep = dir.includes('\\') ? '\\' : '/';
-  const script = meta?.script?.url ? { url: meta.script.url, name: meta.script.name || '' } : null;
+  const script = meta?.script?.url ? {
+    url: meta.script.url,
+    name: meta.script.name || '',
+    ...(meta.script.from === 'reply' ? { from: 'reply' } : {}),
+    ...(Number.isSafeInteger(meta.script.postNumber) ? { postNumber: meta.script.postNumber } : {}),
+    ...(textOr(meta.script.username) ? { username: meta.script.username } : {}),
+  } : null;
   return {
     topicId: meta?.topicId ?? null,
     topic: meta?.topic?.id != null ? meta.topic : null,

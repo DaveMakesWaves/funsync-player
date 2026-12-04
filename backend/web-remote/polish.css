@@ -8,7 +8,8 @@
      <link rel="stylesheet" href="./polish.css">
    in backend/web-remote/index.html (or delete this file). style.css is
    untouched; every rule here is under :root[data-style="modern"], which
-   the remote always sets (tests/unit/web-remote-polish.test.js).
+   the page starts with and keeps unless the desktop is on Classic
+   (holiday.js, 2026-12-03; tests/unit/web-remote-polish.test.js).
 
    No gradients, no glow, no glass beyond the existing header blur.
      1. One navy, in steps (and a cool light theme)

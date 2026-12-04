@@ -22,6 +22,10 @@
 // and none is ever deleted or rewritten to add the field.
 // `unread: true` (2026-11-18, "Change post…"): the post is linked and its tags
 // are not read yet (`tags` is [] until the next Get tags replaces the record).
+// `scriptBy` (forum #486, ZeroScripts, 2026-12-04): the script came from a
+// REPLY by someone other than the topic's creator (an answer in a request
+// thread). `creator` is then that poster, not the OP, and `scriptBy` keeps it
+// so a Get tags of the same post keeps the credit. Absent otherwise.
 
 /** Store key, alongside the other per-video-path maps under `settings.library`. */
 export const SCRIPT_TAGS_KEY = 'library.scriptTags';
@@ -57,6 +61,24 @@ function tagItem(tag) {
 
 function tagName(item) {
   return typeof item === 'string' ? item : item.name;
+}
+
+/**
+ * Who posted a downloaded script, when that is NOT the topic's creator
+ * (forum #486): a script from a reply (the EroScripts tab's choices carry
+ * `from: 'reply'`, `postNumber` and `username`) by another user. Null for the
+ * first post's scripts, a reply by the creator, or an unknown poster.
+ * @param {{from?: string, postNumber?: number, username?: string}|null} script
+ * @param {string|null} topicCreator
+ * @returns {string|null}
+ */
+export function scriptPosterOf(script, topicCreator) {
+  if (!script || typeof script !== 'object') return null;
+  const fromReply = script.from === 'reply' || Number(script.postNumber) > 1;
+  const poster = textOrNull(script.username);
+  if (!fromReply || !poster) return null;
+  const creator = textOrNull(topicCreator);
+  return creator && creator.toLowerCase() === poster.toLowerCase() ? null : poster;
 }
 
 /**
@@ -98,12 +120,15 @@ export function makeScriptTagRecord(topic, now, extra = {}) {
   }
 
   const opts = extra || {};
+  // A script from another user's reply credits that user (forum #486).
+  const scriptBy = textOrNull(opts.scriptBy);
   return {
     tags,
     topicId: topic.id,
     topicUrl: topic.url || null,
     title: textOrNull(topic.title),
-    creator: textOrNull(topic.creator),
+    creator: scriptBy || textOrNull(topic.creator),
+    ...(scriptBy ? { scriptBy } : {}),
     scriptPath: textOrNull(opts.scriptPath),
     match: MATCHES.has(opts.match) ? opts.match : TAG_MATCH.DOWNLOAD,
     source: 'eroscripts',
@@ -178,13 +203,17 @@ export function topicMetaOf(answer) {
  *
  * @param {{get: Function, set: Function}} settings
  * @param {string} videoPath
+ * `script` is the attachment the script came from: one from another user's
+ * reply credits that user as the creator (scriptPosterOf, forum #486).
+ *
  * @param {{topic: {id: number, title?: string, url?: string, creator?: string, tags?: Array},
  *   answer?: {topicId?: number|null, url?: string|null, title?: string|null,
  *   creator?: string|null, tags?: Array|null}|null, scriptPath?: string|null,
+ *   script?: {from?: string, postNumber?: number, username?: string}|null,
  *   now?: number}} download
  * @returns {boolean} whether anything was written
  */
-export function recordDownloadTags(settings, videoPath, { topic, answer = null, scriptPath = null, now, video = false } = {}) {
+export function recordDownloadTags(settings, videoPath, { topic, answer = null, scriptPath = null, script = null, now, video = false } = {}) {
   if (!topic || topic.id == null) return false;
   // The answer is about the post downloaded from; another id is not used.
   const same = answer && typeof answer === 'object'
@@ -203,6 +232,7 @@ export function recordDownloadTags(settings, videoPath, { topic, answer = null, 
     match: TAG_MATCH.DOWNLOAD,
     fetchedAt: read ? when : undefined,
     videoFromPost: video === true,
+    scriptBy: scriptPosterOf(script, merged.creator) || undefined,
   });
 }
 
@@ -366,7 +396,16 @@ export function applyTopicMeta(settings, videoPath, meta, opts = {}) {
   if (!settings?.get || !settings?.set || !videoPath || !meta) return none;
   const now = Number.isFinite(opts.now) ? opts.now : Date.now();
   const topic = { id: meta.topicId, url: meta.url, title: meta.title, creator: meta.creator, tags: meta.tags };
-  const record = makeScriptTagRecord(topic, now, { scriptPath: opts.scriptPath, match: opts.match, fetchedAt: now });
+  // The same post's record for the same script keeps who posted the script
+  // (`scriptBy`, a reply by another user, forum #486): the topic JSON names
+  // only the topic's creator, and a refresh must not take the credit back.
+  const prev = plainObjectOrAbsent(settings.get(SCRIPT_TAGS_KEY)) ? (settings.get(SCRIPT_TAGS_KEY) || {})[videoPath] : null;
+  const scriptBy = prev && typeof prev === 'object' && Number(prev.topicId) === Number(meta.topicId)
+    && (!prev.scriptPath || !opts.scriptPath || sameScriptPath(prev.scriptPath, opts.scriptPath))
+    ? textOrNull(prev.scriptBy) : null;
+  const record = makeScriptTagRecord(topic, now, {
+    scriptPath: opts.scriptPath, match: opts.match, fetchedAt: now, scriptBy: scriptBy || undefined,
+  });
   if (!record) return none;
 
   // Read again right before the write: another video's record may have

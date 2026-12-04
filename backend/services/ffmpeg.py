@@ -426,25 +426,31 @@ def generate_thumbnails(
     # Generate thumbnails using ffmpeg
     output_pattern = os.path.join(output_dir, "thumb_%04d.jpg")
 
+    strip_cmd = [
+        FFMPEG,
+        "-i", video_path,
+        "-vf", f"fps=1/{interval},scale={width}:{height}",
+        "-q:v", "5",
+        "-y",
+        output_pattern,
+    ]
+    strip_kwargs = dict(
+        capture_output=True,
+        text=True,
+        # See get_metadata above for why explicit utf-8/replace matters
+        # on Windows — ffmpeg's stderr crashes the reader thread under
+        # cp1252 when the input path or codec message has unmappable bytes.
+        encoding="utf-8",
+        errors="replace",
+        timeout=120,
+    )
     try:
-        result = run_silent(
-            [
-                FFMPEG,
-                "-i", video_path,
-                "-vf", f"fps=1/{interval},scale={width}:{height}",
-                "-q:v", "5",
-                "-y",
-                output_pattern,
-            ],
-            capture_output=True,
-            text=True,
-            # See get_metadata above for why explicit utf-8/replace matters
-            # on Windows — ffmpeg's stderr crashes the reader thread under
-            # cp1252 when the input path or codec message has unmappable bytes.
-            encoding="utf-8",
-            errors="replace",
-            timeout=120,
-        )
+        result = run_silent(strip_cmd, **strip_kwargs)
+        # Colour information the scaler refuses (forum #486): the strip
+        # again as plain BT.709 (see _COLOUR_ERROR). The refusal comes at
+        # the first frame, so nothing was written.
+        if result.returncode != 0 and _is_colour_error(result.stderr):
+            result = run_silent(_with_colour_override(strip_cmd), **strip_kwargs)
     except FileNotFoundError:
         raise RuntimeError("ffmpeg not found. Install ffmpeg to use thumbnail features.")
 
@@ -860,46 +866,64 @@ def _transcode_view(key: str, job: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def _transcode_once(job: dict[str, Any], args: list[str], duration: float) -> tuple[int, list[str], bool]:
+    """Run one ffmpeg conversion: (return code, stderr tail, colour refused)."""
+    kwargs = {}
+    if sys.platform == "win32":
+        kwargs["creationflags"] = NO_WINDOW_CREATIONFLAGS
+    proc = subprocess.Popen(
+        args, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+        text=True, encoding="utf-8", errors="replace", **kwargs,
+    )
+    job["proc"] = proc
+    tail: list[str] = []
+    refused = [False]
+
+    def drain_stderr():  # a full stderr pipe would stall ffmpeg
+        for line in proc.stderr:
+            # Seen on any line, not only the kept tail (forum #486).
+            if not refused[0] and _is_colour_error(line):
+                refused[0] = True
+            tail.append(line.rstrip())
+            del tail[:-20]
+
+    drainer = threading.Thread(target=drain_stderr, daemon=True)
+    drainer.start()
+    for raw in proc.stdout:
+        line = raw.strip()
+        # out_time_us, and out_time_ms (also microseconds, despite its name)
+        if line.startswith(("out_time_us=", "out_time_ms=")) and duration > 0:
+            try:
+                seconds = int(line.split("=", 1)[1]) / 1_000_000
+            except ValueError:
+                continue
+            job["progress"] = max(0.0, min(0.999, seconds / duration))
+    proc.wait()
+    drainer.join(timeout=5)
+    return proc.returncode, tail, refused[0]
+
+
 def _run_transcode(key: str, out_path: str, args: list[str], duration: float) -> None:
     job = _transcode_jobs[key]
     part = args[-1]
     try:
-        kwargs = {}
-        if sys.platform == "win32":
-            kwargs["creationflags"] = NO_WINDOW_CREATIONFLAGS
-        proc = subprocess.Popen(
-            args, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-            text=True, encoding="utf-8", errors="replace", **kwargs,
-        )
-        job["proc"] = proc
-        tail: list[str] = []
-
-        def drain_stderr():  # a full stderr pipe would stall ffmpeg
-            for line in proc.stderr:
-                tail.append(line.rstrip())
-                del tail[:-20]
-
-        drainer = threading.Thread(target=drain_stderr, daemon=True)
-        drainer.start()
-        for raw in proc.stdout:
-            line = raw.strip()
-            # out_time_us, and out_time_ms (also microseconds, despite its name)
-            if line.startswith(("out_time_us=", "out_time_ms=")) and duration > 0:
-                try:
-                    seconds = int(line.split("=", 1)[1]) / 1_000_000
-                except ValueError:
-                    continue
-                job["progress"] = max(0.0, min(0.999, seconds / duration))
-        proc.wait()
-        drainer.join(timeout=5)
+        returncode, tail, refused = _transcode_once(job, args, duration)
+        # Colour information the scaler refuses (forum #486): once more as
+        # BT.709, as the thumbnails do (manual test 2026-12-04: Convert to
+        # play failed on all three reserved-colour clips). Not after a cancel.
+        if returncode != 0 and refused and not job.get("cancelled"):
+            _safe_unlink(part)
+            job["progress"] = 0.0
+            job["colourOverride"] = True
+            returncode, tail, refused = _transcode_once(job, _with_colour_override(args), duration)
         if job.get("cancelled"):
             _safe_unlink(part)
             job["state"] = "cancelled"
             return
-        if proc.returncode != 0 or not os.path.exists(part) or os.path.getsize(part) == 0:
+        if returncode != 0 or not os.path.exists(part) or os.path.getsize(part) == 0:
             _safe_unlink(part)
             job["state"] = "error"
-            job["error"] = _one_line(" ".join(tail), 300) or f"ffmpeg exited with {proc.returncode}"
+            job["error"] = _one_line(" ".join(tail), 300) or f"ffmpeg exited with {returncode}"
             return
         os.replace(part, out_path)
         job["progress"] = 1.0
@@ -1031,6 +1055,43 @@ def is_complete_jpeg(path: str) -> bool:
         return head == b"\xff\xd8" and tail == b"\xff\xd9"
     except OSError:
         return False
+
+
+# Colour information ffmpeg's scaler refuses (forum #486, ZeroScripts,
+# 2026-12-04). Some encoders write "reserved" colour primaries, transfer or
+# matrix values into the container (an MP4's `colr` box): ffmpeg 8's `scale`
+# then fails with "Unsupported input ... prim:reserved" (or "trc:reserved"),
+# and a reserved matrix fails earlier, at the filter graph's input, with
+# "Invalid color space". The thumbnail failed every time, so the library fell
+# back to decoding the file in a hidden <video>, which is slow, competes with
+# the playing video and was never saved. Reproduced with the bundled 8.1 on
+# MP4s with reserved (3) in each field; H.264 / HEVC decoders already turn a
+# reserved value in the stream itself into "unknown".
+_COLOUR_ERROR = re.compile(r"(?:prim|trc|csp):reserved|Unsupported input|Invalid color space", re.I)
+# The retry says plain BT.709: the decoder's matrix (an input option, before
+# `-i`; the reserved-matrix case needs it) and setparams before the scaler.
+# Only ever used after a failure, so a file with real colour information is
+# never relabelled.
+_COLOUR_INPUT_OVERRIDE = ["-colorspace", "bt709"]
+_COLOUR_FILTER_OVERRIDE = "setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709"
+
+
+def _is_colour_error(stderr) -> bool:
+    """True when ffmpeg's stderr says the frame's colour information was refused."""
+    return bool(_COLOUR_ERROR.search(str(stderr or "")))
+
+
+def _with_colour_override(cmd: list) -> list:
+    """`cmd` (an ffmpeg argv with one `-i` and one `-vf`) again, with the
+    colour information overridden to BT.709 (see _COLOUR_ERROR). Idempotent."""
+    out = list(cmd)
+    vf = out.index("-vf") + 1
+    if out[vf].startswith(_COLOUR_FILTER_OVERRIDE):
+        return out
+    out[vf] = f"{_COLOUR_FILTER_OVERRIDE},{out[vf]}"
+    i = out.index("-i")
+    out[i:i] = list(_COLOUR_INPUT_OVERRIDE)
+    return out
 
 
 def _temp_jpeg_path(output_path: str) -> str:
@@ -1236,9 +1297,22 @@ def generate_single_thumbnail(
         # holding the queue for a full minute.
         timeout=THUMBNAIL_TIMEOUT_SEC,
     )
+    def _failed(r) -> bool:
+        return r.returncode != 0 or not os.path.exists(tmp_path)
+
+    def _again(argv):
+        _safe_unlink(tmp_path)
+        return run_silent(argv, **run_kwargs)
+
     try:
         result = run_silent(cmd, **run_kwargs)
-        if not exact and (result.returncode != 0 or not os.path.exists(tmp_path)):
+        # Colour information the scaler refuses (forum #486): the same grab
+        # again as plain BT.709. Before the keyframe retry below, so a file
+        # with refused colour info costs one extra run, not two.
+        if _failed(result) and _is_colour_error(result.stderr):
+            cmd = _with_colour_override(cmd)
+            result = _again(cmd)
+        if not exact and _failed(result):
             # No keyframe at or after the seek point means no frame at all:
             # `-ss` lands on the keyframe BEFORE seek_time and drops frames
             # before seek_time, and `nokey` drops every other frame. A clip
@@ -1248,11 +1322,15 @@ def generate_single_thumbnail(
             # ONCE the way exact mode runs: still a single output frame,
             # decoded forward from that keyframe (at most one GOP), and still
             # no thumbnail/select filter (those break VR libraries).
-            _safe_unlink(tmp_path)
             retry = list(cmd)
             i = retry.index("-skip_frame")
             del retry[i:i + 2]
-            result = run_silent(retry, **run_kwargs)
+            result = _again(retry)
+            # A frame reached the scaler only now (no keyframe after the seek
+            # point) and its colour information was refused: once more as
+            # BT.709, unless that was already asked.
+            if _failed(result) and _is_colour_error(result.stderr) and retry != _with_colour_override(retry):
+                result = _again(_with_colour_override(retry))
     except FileNotFoundError:
         _safe_unlink(tmp_path)
         raise RuntimeError("ffmpeg not found. Install ffmpeg to use thumbnail features.")

@@ -682,17 +682,18 @@ describe('the newest script threads when nothing is searched (Dave, 2026-11-22)'
     }));
     const { view, panel } = makeView();
     await vi.waitFor(() => expect(cards()).toHaveLength(2));
-    expect(window.funsync.eroscriptsLatest).toHaveBeenCalledWith('all', 0, { sort: 'newest', period: 'all', tags: [] });
-    expect(document.querySelector('.es-view__heading').textContent).toBe(TAB.latest.all);
+    // Latest is the default (Dave, 2026-11-29: "latest should be the default selection").
+    expect(window.funsync.eroscriptsLatest).toHaveBeenCalledWith('all', 0, { sort: 'latest', period: 'all', tags: [] });
+    expect(document.querySelector('.es-view__heading').textContent).toBe(TAB.activity.all);
     const more = document.querySelector('.es-view__more');
     expect(more.hidden).toBe(false);
     more.click();
     await vi.waitFor(() => expect(cards()).toHaveLength(3));
-    expect(window.funsync.eroscriptsLatest).toHaveBeenLastCalledWith('all', 1, { sort: 'newest', period: 'all', tags: [] });
+    expect(window.funsync.eroscriptsLatest).toHaveBeenLastCalledWith('all', 1, { sort: 'latest', period: 'all', tags: [] });
     expect(more.hidden).toBe(true);
     view._filterEl.querySelector('[data-value=free]').click();
-    await vi.waitFor(() => expect(window.funsync.eroscriptsLatest).toHaveBeenLastCalledWith('free', 0, { sort: 'newest', period: 'all', tags: [] }));
-    expect(document.querySelector('.es-view__heading').textContent).toBe(TAB.latest.free);
+    await vi.waitFor(() => expect(window.funsync.eroscriptsLatest).toHaveBeenLastCalledWith('free', 0, { sort: 'latest', period: 'all', tags: [] }));
+    expect(document.querySelector('.es-view__heading').textContent).toBe(TAB.activity.free);
     expect(panel.search).not.toHaveBeenCalled();                  // nothing searched: the list, not a search
   });
 
@@ -729,7 +730,8 @@ const browse = await import('../../renderer/js/eroscripts-browse.js');
 describe('browse helpers', () => {
   it('sorts, filters, the search query, card chips', () => {
     expect(browse.sortParams('top-weekly')).toEqual({ sort: 'top', period: 'weekly' });
-    expect(browse.sortParams('nonsense')).toEqual({ sort: 'newest', period: 'all' });
+    expect(browse.sortParams('nonsense')).toEqual({ sort: 'latest', period: 'all' });   // the default
+    expect(browse.sortParams('newest')).toEqual({ sort: 'newest', period: 'all' });
     const f = { video: 'vr', length: 'len-10-25', device: 'multi' };
     expect(browse.filterTags(f)).toEqual(['vr', 'len-10-25', 'multi-axis']);
     expect(browse.filterTags({ video: 'bogus' })).toEqual([]);
@@ -869,7 +871,7 @@ describe('round 3 in the tab', () => {
     const video = view._toolbar.querySelector('select[data-k=video]');
     video.value = 'vr';
     video.dispatchEvent(new Event('change'));
-    await vi.waitFor(() => expect(window.funsync.eroscriptsLatest).toHaveBeenLastCalledWith('all', 0, { sort: 'newest', period: 'all', tags: ['vr'] }));
+    await vi.waitFor(() => expect(window.funsync.eroscriptsLatest).toHaveBeenLastCalledWith('all', 0, { sort: 'latest', period: 'all', tags: ['vr'] }));
     expect(store.get('eroscripts.filters')).toEqual({ tags: [], hide: [], video: 'vr', length: 'any', device: 'any' });
     expect(video.classList.contains('es-tool__select--set')).toBe(true);
   });
@@ -891,6 +893,28 @@ describe('round 3 in the tab', () => {
     sort.value = 'newest';
     sort.dispatchEvent(new Event('change'));
     expect(panel.search).toHaveBeenCalled();                                // a search reruns, not the list
+  });
+
+  // Dave, 2026-11-29: Newest "only shows posts that are new not ones that have
+  // moved up the hierarchy like on eroscripts actual feed ... call it latest",
+  // then "latest should be the default selection".
+  it('3b. Latest: first in Sort and the default, the forum\'s own Latest list, its own heading; Newest still its own; a search keeps the best match', async () => {
+    window.funsync.eroscriptsLatest = vi.fn(async () => ({ results: [topic(1)], more: false }));
+    const { view, panel } = makeView();
+    await vi.waitFor(() => expect(cards()).toHaveLength(1));
+    const sort = view._toolbar.querySelector('select[data-k=sort]');
+    expect(sort.options[0].value).toBe('latest');
+    expect(sort.options[0].textContent).toBe(TAB.sort.latest);
+    expect(sort.value).toBe('latest');                                       // nothing chosen yet: Latest
+    expect(window.funsync.eroscriptsLatest).toHaveBeenLastCalledWith('all', 0, { sort: 'latest', period: 'all', tags: [] });
+    expect(document.querySelector('.es-view__heading').textContent).toBe(TAB.activity.all);
+    expect(panel.queryDecorator('pmv')).toBe('pmv');
+    sort.value = 'newest';
+    sort.dispatchEvent(new Event('change'));
+    await vi.waitFor(() => expect(window.funsync.eroscriptsLatest).toHaveBeenLastCalledWith('all', 0, { sort: 'newest', period: 'all', tags: [] }));
+    expect(store.get('eroscripts.sort')).toBe('newest');                     // a choice is kept
+    expect(document.querySelector('.es-view__heading').textContent).toBe(TAB.latest.all);
+    expect(panel.queryDecorator('pmv')).toBe('pmv');
   });
 
   it('4. finished: Play in the "Saved" message; a notification when the app is not in front', async () => {
@@ -2060,6 +2084,86 @@ describe('a download stopped when FunSync closed', () => {
     expect(window.funsync.gofileResolve).toHaveBeenCalledWith('https://gofile.io/d/UX0LG6wr', 'PMVMIX12.funscript');
     expect(calls.find((c) => c.path === '/g1/resume').body).toEqual({ resolved });
   });
+
+  // Dave, 2026-11-29: SpankBang's Cloudflare check "registers as not working in
+  // the app ... but in browser once past the cloudflare page i can download".
+  const SB = 'https://spankbang.com/abc12/video/some+title';
+  const checkJob = (extra = {}) => stopped({
+    id: 'c1', status: 'error', error: 'challenge', interrupted: false, resumable: true, bytes: 0, total: 0,
+    host: 'spankbang', url: SB, needsResolve: true, resolveWith: 'page', ...extra,
+  });
+  const PAGE_ANSWER = { ok: true, link: 'https://vdownload-1.sb-cd.com/1/2/12345-1080p.mp4?secure=c', name: 'Some title', isHls: false,
+    cookie: 'cf_clearance=abc', userAgent: 'Mozilla/5.0 Chrome/146 FunSyncPlayer/0.11.0', count: 4 };
+
+  it("Cloudflare's check: Verify on its card and row, not 'refused'; the window's answer goes to Resume", async () => {
+    const { view, panel } = makeView();
+    panel.onResults([{ ...TOPIC }]);
+    jobs = [checkJob()];
+    await view._refreshJobs();
+    const card = cards()[0];
+    expect(card.querySelector('.es-card__btn').textContent).toBe(TAB.verify.button);
+    expect(card.querySelector('.es-card__status').textContent).toBe(TAB.err.challenge);
+    expect(card.querySelector('.es-card__progress').hidden).toBe(true);       // nothing came yet: no bar
+    const verify = () => [...document.querySelectorAll('.es-view__job-actions button')].find((b) => b.textContent === TAB.verify.button);
+    expect(verify()).toBeTruthy();
+    // Closed before the video showed: said, nothing resumed.
+    window.funsync.siteVerify = vi.fn(async () => ({ error: 'cancelled' }));
+    verify().click();
+    await vi.waitFor(() => expect(showToast).toHaveBeenCalledWith(TAB.err.verifyClosed, 'error'));
+    expect(calls.some((c) => c.path === '/c1/resume')).toBe(false);
+    window.funsync.siteVerify = vi.fn(async () => PAGE_ANSWER);
+    verify().click();
+    await vi.waitFor(() => expect(calls.some((c) => c.path === '/c1/resume')).toBe(true));
+    expect(window.funsync.siteVerify).toHaveBeenCalledWith(SB, { interactive: true, title: fill(TAB.verify.windowTitle, { host: 'SpankBang' }) });
+    expect(calls.find((c) => c.path === '/c1/resume').body).toEqual({ resolved: {
+      via: 'page', link: PAGE_ANSWER.link, name: 'Some title', cookie: 'cf_clearance=abc', userAgent: PAGE_ANSWER.userAgent, isHls: false,
+    } });
+  });
+
+  it('seen first for a download started now: a quiet look (a clearance already held carries on), else a message with Verify; not the next link', async () => {
+    const { view } = makeView();
+    const post = { topic: TOPIC, answer, links: [{ url: SB, host: 'spankbang', kind: 'tube' }, { url: PIX, host: 'pixeldrain', kind: 'filehost' }], scripts: [] };
+    view._jobInfo.set('c1', { post, tried: [SB], handled: false, topicId: TOPIC.id });
+    window.funsync.siteVerify = vi.fn(async () => ({ error: 'needsCheck' }));
+    jobs = [checkJob()];
+    await view._refreshJobs();
+    await vi.waitFor(() => expect(showToast.mock.calls.some(([m]) => m?.textContent?.includes(fill(TAB.verify.toast, { host: 'SpankBang' })))).toBe(true));
+    expect(window.funsync.siteVerify).toHaveBeenCalledWith(SB, expect.objectContaining({ interactive: false }));
+    expect(calls.some((c) => c.method === 'POST' && c.path === '')).toBe(false);   // the Pixeldrain link not started instead
+    // Its Verify: the window, then Resume.
+    window.funsync.siteVerify = vi.fn(async () => PAGE_ANSWER);
+    const msg = showToast.mock.calls.find(([m]) => m?.textContent?.includes(TAB.verify.button))[0];
+    msg.querySelector('button').click();
+    await vi.waitFor(() => expect(calls.some((c) => c.path === '/c1/resume')).toBe(true));
+    expect(window.funsync.siteVerify).toHaveBeenCalledWith(SB, expect.objectContaining({ interactive: true }));
+    // Seen once: the next read of the list asks nothing again.
+    window.funsync.siteVerify.mockClear();
+    await view._refreshJobs();
+    expect(window.funsync.siteVerify).not.toHaveBeenCalled();
+
+    // A clearance already held: the quiet look carries on with no message.
+    const two = makeView();
+    two.view._jobInfo.set('c2', { post, tried: [SB], handled: false, topicId: TOPIC.id });
+    showToast.mockClear();
+    calls.length = 0;
+    window.funsync.siteVerify = vi.fn(async () => PAGE_ANSWER);
+    jobs = [checkJob({ id: 'c2' })];
+    await two.view._refreshJobs();
+    await vi.waitFor(() => expect(calls.some((c) => c.path === '/c2/resume')).toBe(true));
+    expect(showToast.mock.calls.some(([m]) => m?.textContent?.includes(TAB.verify.button))).toBe(false);
+  });
+
+  // Live, 2026-11-29: past the check SpankBang answered 404, the video removed.
+  it('the quiet look finds the video removed: it says the file is gone, no Verify', async () => {
+    const { view } = makeView();
+    const post = { topic: TOPIC, answer, links: [{ url: SB, host: 'spankbang', kind: 'tube' }], scripts: [] };
+    view._jobInfo.set('c3', { post, tried: [SB], handled: false, topicId: TOPIC.id });
+    window.funsync.siteVerify = vi.fn(async () => ({ error: 'notFound' }));
+    jobs = [checkJob({ id: 'c3' })];
+    await view._refreshJobs();
+    await vi.waitFor(() => expect(showToast).toHaveBeenCalledWith(TAB.err.notFound, 'error'));
+    expect(showToast.mock.calls.some(([m]) => m?.textContent?.includes(TAB.verify.button))).toBe(false);
+  });
 });
 
 // Break-it, 2026-11-25: with a download stopped (FunSync closed) or paused,
@@ -2144,7 +2248,7 @@ describe('the tidied bar: Filters in a popover, chips for what is set', () => {
     window.funsync.eroscriptsLatest = vi.fn(async () => ({ results: [topic(1)], more: false }));
     makeView();
     await vi.waitFor(() => expect(cards()).toHaveLength(1));
-    expect(toolbar().querySelector('.es-view__heading').textContent).toBe(TAB.latest.all);
+    expect(toolbar().querySelector('.es-view__heading').textContent).toBe(TAB.activity.all);
     expect(toolbar().querySelector('select[data-k=sort]').closest('.es-view__filters-pop')).toBeNull();   // Sort stays on the bar
     for (const k of ['video', 'length', 'device', 'get']) {
       expect(pop().querySelector(`select[data-k=${k}]`), k).toBeTruthy();

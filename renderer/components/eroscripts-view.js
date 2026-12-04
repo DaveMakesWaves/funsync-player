@@ -101,13 +101,17 @@ export function stemForPost(title) {
 export function errorText(code) {
   const known = ['notFound', 'denied', 'rateLimited', 'login', 'geo', 'playlist', 'badFolder',
     'tubeOff', 'noVideo', 'incomplete', 'unsupported', 'megaFolder', 'browserOnly', 'noSpace', 'notResumable',
-    'password', 'timeout', 'needsApp'];
+    'password', 'timeout', 'needsApp', 'challenge', 'verifyClosed'];
+  // A quiet look (no window) found the check waiting: the same words.
+  if (code === 'needsCheck') code = 'challenge';
+  if (code === 'cancelled') code = 'verifyClosed';
   return t(`eroscripts.tab.err.${known.includes(code) ? code : 'failed'}`);
 }
 
 const HOST_NAMES = {
   pixeldrain: 'Pixeldrain', mega: 'Mega', pmvhaven: 'PMVHaven', faptap: 'FapTap',
   yandex: 'Yandex Disk', gofile: 'Gofile', erosync: 'EroSync', rule34video: 'Rule34Video',
+  spankbang: 'SpankBang',
 };
 
 /** 12345 -> "12.3k" (the forum list's Views). */
@@ -2057,7 +2061,9 @@ export class EroScriptsView {
     this._headingEl.hidden = !latest;
     if (this._suggestBarEl && this._feedId !== SUGGEST_ID) this._suggestBarEl.hidden = true;
     const openFeed = this._openFeed();
-    if (latest) this._headingEl.textContent = openFeed ? openFeed.name : t(`eroscripts.tab.${this._sort() === 'newest' ? 'latest' : 'top'}.${this._priceFilter()}`);
+    // Headings: Newest ("Newest scripts", the `latest` keys), Latest (`activity`), Top.
+    const heading = { newest: 'latest', latest: 'activity' }[this._sort()] || 'top';
+    if (latest) this._headingEl.textContent = openFeed ? openFeed.name : t(`eroscripts.tab.${heading}.${this._priceFilter()}`);
     this._libMap = libraryByTopic(this._get('library.scriptTags'));
     if (!results || latest) return;
     const filter = this._priceFilter();
@@ -2268,7 +2274,9 @@ export class EroScriptsView {
     card.classList.toggle('es-card--busy', s.active);
     card.classList.toggle('es-card--failed', s.failed && !s.active);
     card.classList.toggle('es-card--selected', this._selecting && this._selected.has(String(topic.id)));
-    const partway = s.active || s.paused || (s.failed && s.resumable);
+    // Cloudflare's check: nothing came yet, so no bar; its button says Verify.
+    const check = s.failed && s.job?.error === 'challenge';
+    const partway = s.active || s.paused || (s.failed && s.resumable && !check);
     els.progress.hidden = !partway;
     els.progress.classList.toggle('es-card__progress--paused', !s.active);
     const pct = s.job && s.job.total ? Math.min(100, Math.round((s.job.bytes / s.job.total) * 100)) : 0;
@@ -2296,6 +2304,7 @@ export class EroScriptsView {
     const resume = !s.haveVideo && (s.paused || (s.failed && s.resumable));
     b.classList.toggle('eroscripts-panel__btn--secondary', s.active || (s.failed && !s.haveVideo && !s.resumable));
     if (s.active) b.textContent = t('eroscripts.tab.card.pause');
+    else if (resume && check) b.textContent = t('eroscripts.tab.verify.button');
     else if (resume) b.textContent = t('eroscripts.tab.card.resume');
     else if (s.haveVideo) b.textContent = t('eroscripts.tab.card.play');
     else if (s.failed) b.textContent = t('eroscripts.tab.card.tryAnother');
@@ -2496,6 +2505,54 @@ export class EroScriptsView {
     const own = Array.isArray(p.answer?.tags) && p.answer.tags.length ? p.answer.tags : null;
     const list = own || (Array.isArray(p.topic?.tags) ? p.topic.tags : []);
     return [...new Set(list.map(name).filter(Boolean))];
+  }
+
+  /**
+   * A page behind Cloudflare's check (2026-11-29): main opens it in a window
+   * of the app's own and reads its video link. `interactive`: the window is
+   * shown when the page asks for the check, and you pass it there; without,
+   * nothing is shown (a clearance already held reads the page at once).
+   * {ok, resolved} for the backend's Resume, or {error}.
+   */
+  async _verifyPage(job, { interactive = false } = {}) {
+    let v;
+    try {
+      v = await window.funsync?.siteVerify?.(job.url, { interactive, title: t('eroscripts.tab.verify.windowTitle', { host: hostLabel(job.host) }) });
+    } catch { v = null; }
+    if (!v?.ok) return { error: v?.error || 'failed' };
+    return { ok: true, resolved: { via: 'page', link: v.link, name: v.name || '', cookie: v.cookie || '', userAgent: v.userAgent || '', isHls: v.isHls === true } };
+  }
+
+  /**
+   * A download the site answered with Cloudflare's check, seen for the first
+   * time: a quiet look first (a clearance from an earlier check carries on
+   * with no window), else say so with Verify in the message and on its row.
+   */
+  async _onChallenge(job) {
+    const v = await this._verifyPage(job, { interactive: false });
+    if (v.ok) {
+      const r = await this._fetchJson(`/${job.id}/resume`, { method: 'POST', body: JSON.stringify({ resolved: v.resolved }) }).catch(() => ({ ok: false }));
+      if (r.ok) { await this._refreshJobs(); this._startPolling(); return; }
+    }
+    // Past the check the page said the video is gone, or not here: said, no Verify.
+    if (v.error === 'notFound' || v.error === 'geo') { showToast(errorText(v.error), 'error'); return; }
+    const msg = document.createElement('span');
+    msg.className = 'es-toast';
+    const words = document.createElement('span');
+    words.textContent = t('eroscripts.tab.verify.toast', { host: hostLabel(job.host) });
+    const go = document.createElement('button');
+    go.type = 'button';
+    go.className = 'es-toast__play';
+    go.textContent = t('eroscripts.tab.verify.button');
+    let toast = null;
+    go.addEventListener('click', (e) => {
+      e.stopPropagation();
+      toast?.dismiss?.();
+      const now = this._jobs.find((j) => j.id === job.id) || job;
+      this._jobAction(now, 'resume', null);
+    });
+    msg.append(words, go);
+    toast = showToast(msg, 'info', 15000);
   }
 
   /** A Gofile link, resolved by the app (one hidden window; main keeps the answer 10 min). */
@@ -2960,6 +3017,11 @@ export class EroScriptsView {
       if (job.status === 'done' && info && !info.handled) {
         info.handled = true;
         await this._finish(job, info);
+      } else if (job.status === 'error' && job.error === 'challenge' && info && info.post && !info.challengeSeen) {
+        // Cloudflare's check (2026-11-29): not a dead link, so not the post's
+        // next one either: Verify (a quiet try first).
+        info.challengeSeen = true;
+        this._onChallenge(job);
       } else if (job.status === 'error' && info && !info.handled && !job.resumable && !(job.bytes > 0) && info.post) {
         info.handled = true;
         this._downloadNextLink(job, info);
@@ -3069,7 +3131,7 @@ export class EroScriptsView {
     // video and funscript from a post it just makes sense to get the tags
     // too"): the same record Get Script writes (script-tags.js).
     if (info.topic) {
-      try { recordDownloadTags(this._settings, job.path, { topic: info.topic, answer: info.answer, scriptPath, video: true }); } catch { /* the download stands */ }
+      try { recordDownloadTags(this._settings, job.path, { topic: info.topic, answer: info.answer, scriptPath, script: info.script, video: true }); } catch { /* the download stands */ }
     }
     if (scriptPath) this._exists.set(scriptPath, true);
     if (info.topicId != null) {
@@ -3796,6 +3858,10 @@ export class EroScriptsView {
     if (this._active(job)) {
       acts.appendChild(this._iconButton(Pause, t('eroscripts.tab.card.pause'), (btn) => this._jobAction(job, 'pause', btn)));
       acts.appendChild(this._iconButton(X, t('common.cancel'), (btn) => this._jobAction(job, 'cancel', btn), 'danger'));
+    } else if (job.status === 'error' && job.error === 'challenge') {
+      // Cloudflare's check: the page in the app's window, where you pass it.
+      acts.appendChild(this._button(t('eroscripts.tab.verify.button'), 'primary', (btn) => this._jobAction(job, 'resume', btn)));
+      acts.appendChild(this._iconButton(X, t('eroscripts.tab.discard'), (btn) => this._jobAction(job, 'cancel', btn), 'danger'));
     } else if (job.status === 'paused' || (job.status === 'error' && job.resumable)) {
       acts.appendChild(this._iconButton(Play, t('eroscripts.tab.card.resume'), (btn) => this._jobAction(job, 'resume', btn)));
       acts.appendChild(this._iconButton(X, t('eroscripts.tab.discard'), (btn) => this._jobAction(job, 'cancel', btn), 'danger'));
@@ -3817,7 +3883,9 @@ export class EroScriptsView {
   /** Resume it (stopped, paused, failed part-way), or Show it (running), from a download window. */
   _existingJobButton(job, closeWindow) {
     const running = this._active(job);
-    const b = this._button(t(running ? 'eroscripts.tab.interrupted.show' : 'eroscripts.tab.card.resume'), 'primary', async (btn) => {
+    const label = running ? 'eroscripts.tab.interrupted.show'
+      : (job.status === 'error' && job.error === 'challenge' ? 'eroscripts.tab.verify.button' : 'eroscripts.tab.card.resume');
+    const b = this._button(t(label), 'primary', async (btn) => {
       closeWindow?.();
       if (!running) await this._jobAction(job, 'resume', btn);
       this._toggleDownloads(true);
@@ -3832,7 +3900,17 @@ export class EroScriptsView {
     // A Gofile download brought back after FunSync closed: its file link and
     // guest cookie are never saved, so the app looks them up again.
     let body;
-    if (action === 'resume' && job.needsResolve) {
+    if (action === 'resume' && job.needsResolve && job.resolveWith === 'page') {
+      // Cloudflare's check (2026-11-29): the page in the app's window, where
+      // you pass it; the download carries on from the page's own video link.
+      const v = await this._verifyPage(job, { interactive: true });
+      if (!v?.ok) {
+        if (btn) btn.disabled = false;
+        showToast(errorText(v?.error), 'error');
+        return;
+      }
+      body = JSON.stringify({ resolved: v.resolved });
+    } else if (action === 'resume' && job.needsResolve) {
       const g = await this._gofile({ url: job.url, host: 'gofile' }, job.meta?.script?.name || '');
       if (!g?.ok) {
         if (btn) btn.disabled = false;
@@ -3954,7 +4032,7 @@ export class EroScriptsView {
       const saved = await this._playStream({ ...res, title: title || res.title }, scriptPath,
         axes && Object.keys(axes).length ? axes : null,
         { save, topicId: post?.topic?.id ?? null, imageUrl: imageUrl || null });
-      if (saved?.key && post?.topic) this._tagSavedStream(saved.key, post, scriptPath);
+      if (saved?.key && post?.topic) this._tagSavedStream(saved.key, post, scriptPath, scriptPath ? script : null);
       return true;
     } finally {
       if (!stale()) done();
@@ -3986,9 +4064,13 @@ export class EroScriptsView {
     try { return (await window.funsync.eroscriptsTopicImage?.(post?.topic?.id)) || null; } catch { return null; }
   }
 
-  /** A saved stream from a post carries the post's tags, as a download does. */
-  _tagSavedStream(key, post, scriptPath) {
-    try { recordDownloadTags(this._settings, key, { topic: post.topic, answer: post.answer, scriptPath, video: true }); } catch { /* the stream is saved */ }
+  /**
+   * A saved stream from a post carries the post's tags, as a download does.
+   * `script`: the attachment its script came from (a reply by another user
+   * credits that user, forum #486).
+   */
+  _tagSavedStream(key, post, scriptPath, script = null) {
+    try { recordDownloadTags(this._settings, key, { topic: post.topic, answer: post.answer, scriptPath, script, video: true }); } catch { /* the stream is saved */ }
   }
 
   /**
@@ -4009,7 +4091,7 @@ export class EroScriptsView {
         topicId: post.topic?.id ?? null,
         imageUrl: await this._postImage(post),
       });
-      if (saved?.key) this._tagSavedStream(saved.key, post, scriptPath);
+      if (saved?.key) this._tagSavedStream(saved.key, post, scriptPath, scriptPath ? script : null);
       if (saved) this._dl?.close();
       return !!saved;
     } finally {

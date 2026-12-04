@@ -518,8 +518,8 @@
    those would detach this style's plates from the sweep), with a faint
    accent tint riding just ahead of the white stripe. Icon hiding now
    lives in library.css (both styles get clean blocks). */
-:root[data-style="modern"] .library__card:not([data-loaded="true"]):not([data-loaded="failed"]) .library__card-placeholder,
-:root[data-style="modern"] .library__list-item:not([data-loaded="true"]):not([data-loaded="failed"]) .library__card-placeholder {
+:root[data-style="modern"] .library__card:not([data-loaded="true"]):not([data-loaded="failed"]):not([data-loaded="deferred"]) .library__card-placeholder,
+:root[data-style="modern"] .library__list-item:not([data-loaded="true"]):not([data-loaded="failed"]):not([data-loaded="deferred"]) .library__card-placeholder {
   background-image: linear-gradient(
     100deg,
     transparent,

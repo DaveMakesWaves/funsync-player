@@ -31,6 +31,9 @@ contextBridge.exposeInMainWorld('funsync', {
   deleteVideoFiles: (paths, opts) => ipcRenderer.invoke('delete-video-files', paths, opts),
 
   getAppVersion: () => ipcRenderer.invoke('get-app-version'),
+  // What's new after an update (electron/whats-new-state.js)
+  whatsNewGet: () => ipcRenderer.invoke('whats-new:get'),
+  whatsNewSeen: () => ipcRenderer.invoke('whats-new:seen'),
   getPortableInfo: () => ipcRenderer.invoke('get-portable-info'),
 
   // Interface size (V79). The steps Settings > Appearance offers come from
@@ -217,6 +220,10 @@ contextBridge.exposeInMainWorld('funsync', {
   fetchMetadata: (videoPath) => ipcRenderer.invoke('fetch-metadata', videoPath),
   generateThumbnails: (videoPath, interval) => ipcRenderer.invoke('generate-thumbnails', videoPath, interval),
   generateSingleThumbnail: (videoPath, opts) => ipcRenderer.invoke('generate-single-thumbnail', videoPath, opts),
+  // The "Device speed" filter (forum #486): work out the shares still missing.
+  requestSpeedShares: () => ipcRenderer.invoke('request-speed-shares'),
+  // A frame the library grabbed itself (hidden <video>, forum #479), kept on disk by main.
+  saveFallbackThumbnail: (videoPath, opts, dataUrl, duration) => ipcRenderer.invoke('save-fallback-thumbnail', videoPath, opts, dataUrl, duration),
   remuxVideo: (videoPath) => ipcRenderer.invoke('remux-video', videoPath),
   // Convert to play (2026-11-26): an H.264 copy of a video the player cannot decode.
   transcodeVideo: (videoPath, opts) => ipcRenderer.invoke('transcode-video', videoPath, { cachedOnly: opts?.cachedOnly === true }),
@@ -306,6 +313,8 @@ contextBridge.exposeInMainWorld('funsync', {
   eroscriptsScriptPreview: (url) => ipcRenderer.invoke('eroscripts-script-preview', url),
   eroscriptsImage: (url, opts) => ipcRenderer.invoke('eroscripts-image', url, opts),
   gofileResolve: (url, hint) => ipcRenderer.invoke('gofile-resolve', url, hint),
+  // A page behind Cloudflare's check: the app's window, where you pass it (electron/site-verify.js).
+  siteVerify: (url, opts) => ipcRenderer.invoke('site-verify', url, opts),
   eroscriptsDownload: (url, savePath, opts) => ipcRenderer.invoke('eroscripts-download', url, savePath, opts),
   // After a Cancel: main drops the bytes a look fetched for this URL (R4-09).
   eroscriptsForgetDownload: (url) => ipcRenderer.invoke('eroscripts-forget-download', url),
@@ -394,6 +403,8 @@ contextBridge.exposeInMainWorld('funsync', {
   // Auto-updater
   updaterCheck: () => ipcRenderer.invoke('updater-check'),
   updaterDownload: () => ipcRenderer.invoke('updater-download'),
+  // Settings > Help > Updates: { state, version, percent, failed, supported, reason, current }
+  updaterStatus: () => ipcRenderer.invoke('updater-status'),
   updaterInstall: () => ipcRenderer.invoke('updater-install'),
   onUpdateEvent: (callback) => {
     const channels = [

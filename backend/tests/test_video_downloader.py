@@ -977,3 +977,133 @@ def test_a_stalled_download_and_a_stop_waiting_on_it_are_reported(tmp_path, monk
     job.status = "cancelled"                           # the worker got to it
     assert job.snapshot()["stopping"] is False
     assert job.snapshot()["stalledFor"] == 0
+
+
+# --- a page behind Cloudflare's check (Dave, 2026-11-29: "if the user gets
+# redirected to a cloudflare verifyer before the page loads ... it registers as
+# not working in the app ... in browser once past the cloudflare page i can
+# download no problem") -----------------------------------------------------------
+
+SB_PAGE = "https://spankbang.com/abc12/video/some+title"
+CF_PAGE = b"<!DOCTYPE html><html><head><title>Just a moment...</title></head><body><script src=\"/cdn-cgi/challenge-platform/h/b/orchestrate/chl_page/v1\"></script></body></html>"
+
+
+def test_cloudflares_check_is_told_from_a_plain_refusal():
+    assert vd.cloudflare_challenge(403, {"cf-mitigated": "challenge"}, b"")
+    assert vd.cloudflare_challenge(403, {}, CF_PAGE)
+    assert vd.cloudflare_challenge(503, {}, b"<html><script src='https://challenges.cloudflare.com/turnstile/v0/api.js'></script>")
+    assert vd.cloudflare_challenge(403, httpx.Headers({"CF-Mitigated": "challenge"}), b"")    # any case
+    assert not vd.cloudflare_challenge(403, {}, b"<html><title>403 Forbidden</title></html>")  # a plain no
+    assert not vd.cloudflare_challenge(200, {}, CF_PAGE)                                       # an answered page
+    assert not vd.cloudflare_challenge(404, {}, b"")
+
+
+def test_the_page_resolution_is_checked():
+    ok = {"via": "page", "link": "https://vdownload-1.sb-cd.com/1/2/12345-720p.mp4?secure=abc", "name": "Some title",
+          "cookie": "cf_clearance=xyz; sb_session=1", "userAgent": "Mozilla/5.0 Chrome/146.0.0.0 FunSyncPlayer/0.11.0"}
+    r = vd.page_resolved(ok)
+    assert r == {"link": ok["link"], "name": "Some title", "cookie": ok["cookie"], "userAgent": ok["userAgent"], "isHls": False}
+    assert vd.page_resolved({**ok, "link": "https://cdn.example/master.m3u8?t=1"})["isHls"] is True
+    assert vd.page_resolved({**ok, "via": "gofile"}) is None
+    assert vd.page_resolved({**ok, "link": "file:///C:/Windows/win.ini"}) is None
+    assert vd.page_resolved({**ok, "cookie": "a=b\r\nX-Evil: 1"}) is None          # no header injection
+    assert vd.page_resolved({**ok, "userAgent": "x" * 600}) is None
+    assert vd.page_resolved(None) is None
+
+
+class _RefusedYDL:
+    """yt-dlp answering as it does when the page is refused (SpankBang, 2026-11-29)."""
+    def __init__(self, opts):
+        self.opts = opts
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *a):
+        return False
+
+    def add_post_processor(self, *a, **k):
+        pass
+
+    def extract_info(self, *a, **k):
+        import yt_dlp
+        raise yt_dlp.utils.DownloadError("ERROR: [SpankBang] abc12: Unable to download webpage: HTTP Error 403: Forbidden (caused by <HTTPError 403: Forbidden>)")
+
+
+def _sb_manager(monkeypatch, page_status=403, page_headers=None, page_body=CF_PAGE, seen=None, cdn_status=200):
+    import yt_dlp
+    monkeypatch.setattr(yt_dlp, "YoutubeDL", _RefusedYDL)
+    seen = seen if seen is not None else {}
+
+    def handler(req: httpx.Request):
+        if req.url.host == "spankbang.com":
+            seen["probes"] = seen.get("probes", 0) + 1
+            return httpx.Response(page_status, headers=page_headers or {}, content=page_body)
+        if req.url.host == "vdownload-1.sb-cd.com":
+            seen.update(cookie=req.headers.get("cookie"), ua=req.headers.get("user-agent"), referer=req.headers.get("referer"))
+            if cdn_status != 200:
+                return httpx.Response(cdn_status)
+            return httpx.Response(200, content=b"the video bytes", headers={"content-length": "15"})
+        return httpx.Response(404)
+    return _manager(handler)
+
+
+PAGE_RESOLVED = {"via": "page", "link": "https://vdownload-1.sb-cd.com/1/2/12345-720p.mp4?secure=abc", "name": "Some title",
+                 "cookie": "cf_clearance=xyz", "userAgent": "Mozilla/5.0 Chrome/146.0.0.0 Safari/537.36 FunSyncPlayer/0.11.0"}
+
+
+def test_a_page_behind_cloudflares_check_fails_as_challenge_not_refused(tmp_path, monkeypatch):
+    seen = {}
+    m = _sb_manager(monkeypatch, page_headers={"cf-mitigated": "challenge"}, seen=seen)
+    job = _wait(m, m.start(SB_PAGE, str(tmp_path), "Some title", allow_tube=True).id)
+    assert (job.status, job.error) == ("error", "challenge"), job.message
+    assert seen["probes"] == 1                                    # one look at the page, no more
+    snap = job.snapshot()
+    assert snap["resumable"] is True and snap["needsResolve"] is True and snap["resolveWith"] == "page"
+    # A Resume without the app's window answer is refused, and stays as it was.
+    with pytest.raises(vd.DownloadError) as e:
+        m.resume(job.id, None)
+    assert e.value.code == "challenge"
+
+
+def test_a_plain_refusal_stays_refused(tmp_path, monkeypatch):
+    m = _sb_manager(monkeypatch, page_body=b"<html><title>403 Forbidden</title></html>")
+    job = _wait(m, m.start(SB_PAGE, str(tmp_path), "Some title", allow_tube=True).id)
+    assert (job.status, job.error, job.resumable) == ("error", "denied", False)
+    assert job.snapshot()["needsResolve"] is False
+
+
+def test_after_the_check_the_pages_own_link_downloads_with_the_windows_cookie_and_user_agent(tmp_path, monkeypatch):
+    seen = {}
+    m = _sb_manager(monkeypatch, page_headers={"cf-mitigated": "challenge"}, seen=seen)
+    job = _wait(m, m.start(SB_PAGE, str(tmp_path), "Some title", allow_tube=True).id)
+    assert job.error == "challenge"
+    m.resume(job.id, PAGE_RESOLVED)
+    job = _wait(m, job.id)
+    assert job.status == "done", job.message
+    assert open(job.path, "rb").read() == b"the video bytes"
+    assert job.path.endswith("Some title.mp4")
+    assert seen["cookie"] == "cf_clearance=xyz"
+    assert seen["ua"] == PAGE_RESOLVED["userAgent"]
+    assert seen["referer"] == SB_PAGE
+    assert job.to_record()["viaPage"] is True                     # brought back after a restart, it asks again
+    assert "cf_clearance" not in json.dumps(job.to_record())      # never saved
+
+
+def test_a_page_link_that_fails_asks_the_window_again(tmp_path, monkeypatch):
+    m = _sb_manager(monkeypatch, page_headers={"cf-mitigated": "challenge"}, cdn_status=403)
+    job = _wait(m, m.start(SB_PAGE, str(tmp_path), "Some title", allow_tube=True).id)
+    m.resume(job.id, PAGE_RESOLVED)
+    job = _wait(m, job.id)
+    assert (job.status, job.error) == ("error", "denied")
+    assert job._page is None and job.resolve_with() == "page"
+
+
+def test_a_challenge_download_comes_back_after_a_restart(tmp_path):
+    job = vd.Job(SB_PAGE, str(tmp_path), "Some title", True)
+    job.host, job.status, job.error = "spankbang", "error", "challenge"
+    back = vd.restore_job(job.to_record())
+    assert back is not None and back.resumable is True and back.snapshot()["resolveWith"] == "page"
+    job.status, job.error, job._via_page = "paused", "", True
+    back = vd.restore_job(job.to_record())
+    assert back.snapshot()["resolveWith"] == "page"               # a page download, paused: the window again

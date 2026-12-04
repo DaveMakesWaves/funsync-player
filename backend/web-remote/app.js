@@ -7,11 +7,11 @@
 import { computeBins, renderBins, computeSpeedStats } from './heatmap.js';
 import { RemoteSyncClient } from './remote-sync.js';
 import { fuzzySearch, sortVideos, compareNames } from './library-search.js';
-import { buildContextMapFromGroupings } from './search-context.js';
+import { buildContextMapFromGroupings, addTagContext } from './search-context.js';
 import { isVRVideo, setOverrideStore as setVRTypeOverrideStore } from './vr-detect.js';
 import { svgIcon } from './icons.js';
 import { buildFolderIndex, descendantsOf, breadcrumbOf, canonicalPath, commonAncestorOfFiles, folderJumpLabelParts } from './folder-index.js';
-import { t, initWebRemoteI18n, translatePage, getCurrentLocale } from './i18n.js';
+import { t, initWebRemoteI18n, translatePage, getCurrentLocale, remoteSearchTags, refreshRemoteDesktopPrefs } from './i18n.js';
 import { subtitleTrackLabel, pickEmbeddedTrack, mayHaveEmbeddedSubtitles } from './subtitle-tracks.js';
 import { shuffle as shuffleList, balancedShuffle } from './shuffle.js';
 import { chipModel, FILTER_DEFAULTS } from './filter-chips.js';
@@ -19,6 +19,7 @@ import { chipModel, FILTER_DEFAULTS } from './filter-chips.js';
 // pinned by tests/fixtures/tag-filter-parity.json.
 import { filterByTags, FACET_IDS, foldForMatch } from './tag-filter.js';
 import { PhoneFlatView, flatViewFormat } from './vr-flat.js';
+import { PinchZoom } from './pinch-zoom.js';
 
 /* ============================================================
    Phone-local play queue (F1, SCOPE-web-remote-2.md): Play All /
@@ -218,6 +219,10 @@ let uiState = {
   // filterByTags; Dave 2026-11-22). NOT remembered across launches (Dave, 2026-11-17), so
   // never read from or written to storage (saveFilterState leaves it out).
   tags: [],
+  // All / Any (forum #486; Dave 2026-12-04), as on the desktop: 'all' (every
+  // picked tag, the length buckets either; filterByTags 'facets') or 'any'.
+  // Session-only like the tags themselves.
+  tagMode: 'all',
 };
 
 // The desktop's tag slice (/api/remote/tags): `{videoTags: {path: [key]},
@@ -267,6 +272,8 @@ function syncSortSheet() {
       row.setAttribute('aria-label', selected && flipped
         ? t('webRemote.sortSheet.switchTo', { order: t(flipped) })
         : t(SORT_LABELS[`${field}:${dir}`]));
+      // The arrow button is the other direction on every row (forum #477).
+      if (arrowEl && flipped) arrowEl.setAttribute('aria-label', t('webRemote.sortSheet.switchTo', { order: t(flipped) }));
     }
   }
 }
@@ -514,7 +521,16 @@ async function ensureSearchContext() {
       loadGrouping('playlists'),
       loadGrouping('categories'),
     ]);
-    searchContextMap = buildContextMapFromGroupings(library, cols, pls, cats);
+    const map = buildContextMapFromGroupings(library, cols, pls, cats);
+    // "Search also finds tags" on the desktop (forum #486): the slice's
+    // labels join the map, as the desktop's index labels join its own.
+    if (remoteSearchTags()) {
+      try {
+        const slice = await loadRemoteTags();
+        addTagContext(map, slice?.videoTags, slice?.tags);
+      } catch { /* no tags this time: names, folders and groupings still match */ }
+    }
+    searchContextMap = map;
     return searchContextMap;
   } finally {
     _searchContextLoading = false;
@@ -605,15 +621,25 @@ async function render() {
   await renderList();
 }
 
-// "FunSync" with the Fun- syllable in coral accent — matches the desktop
-// splash screen. textContent would strip the span, so we build it in DOM.
+// The library's header is the FunSync logo, not the word (Dave, 2026-12-03:
+// "replace the funsync wording on the webremote with the logo"): the round
+// logo, in Holiday with the desktop's gold ring and Santa hat (holiday.css).
+// Its name for a screen reader is the brand, intentionally not translated.
+// The --logo class lets the hat show above the title's clipped box.
 function setBrandTitle() {
+  const logo = document.createElement('span');
+  logo.className = 'header__logo';
+  logo.setAttribute('role', 'img');
+  logo.setAttribute('aria-label', 'FunSync');
+  titleEl.replaceChildren(logo);
+  titleEl.classList.add('header__title--logo');
+}
+
+/** A view's name in the header (a folder, a playlist, a video): text, no logo. */
+function setTitleText(text) {
+  titleEl.classList.remove('header__title--logo');
   titleEl.replaceChildren();
-  const fun = document.createElement('span');
-  fun.className = 'brand-accent';
-  fun.textContent = 'Fun'; // brand name — intentionally not translated
-  titleEl.appendChild(fun);
-  titleEl.appendChild(document.createTextNode('Sync'));
+  titleEl.textContent = text;
 }
 
 // Clean up the WebSocket on page unload so the desktop sees a clean
@@ -724,7 +750,10 @@ function applyMatchedVrFilters(videos) {
   else if (uiState.vr === 'flat') out = out.filter(v => !isVRVideo(v.name));
   // Tags: the desktop's own filter over the desktop's merged keys. A video
   // the slice has no tags for matches no picked tag.
-  if (uiState.tags.length) out = filterByTags(out, { include: uiState.tags }, remoteTags?.videoTags || {});
+  if (uiState.tags.length) {
+    const mode = uiState.tagMode === 'any' ? 'any' : 'facets';
+    out = filterByTags(out, { include: uiState.tags, mode }, remoteTags?.videoTags || {});
+  }
   return out;
 }
 
@@ -952,8 +981,7 @@ async function renderFolderAt(canonicalFolderPath) {
 
   const node = index.get(canonicalFolderPath);
   if (!node) {
-    titleEl.replaceChildren();
-    titleEl.textContent = t('webRemote.breadcrumb.notFound');
+    setTitleText(t('webRemote.breadcrumb.notFound'));
     mainEl.innerHTML = `
       <div class="empty">
         <div class="empty__title">${escapeHtml(t('webRemote.empty.folderNotFoundTitle'))}</div>
@@ -963,8 +991,7 @@ async function renderFolderAt(canonicalFolderPath) {
   }
 
   // Header title = this folder's label; back button already visible.
-  titleEl.replaceChildren();
-  titleEl.textContent = node.label;
+  setTitleText(node.label);
 
   // Inline folder breadcrumb above the grid. Renamed local from
   // `breadcrumbEl` to `folderCrumbEl` post-redesign so it no longer
@@ -1135,14 +1162,12 @@ async function renderGroupingDetail(kind, id) {
         <div>${escapeHtml(t('webRemote.empty.groupingNotFoundBody', { kind }))}</div>
       </div>`;
     // Put the title in the header anyway
-    titleEl.replaceChildren();
-    titleEl.textContent = t('webRemote.breadcrumb.notFound');
+    setTitleText(t('webRemote.breadcrumb.notFound'));
     return;
   }
 
   // Show the grouping's name in the header — no brand-accent for these
-  titleEl.replaceChildren();
-  titleEl.textContent = item.name || t('webRemote.breadcrumb.unnamed');
+  setTitleText(item.name || t('webRemote.breadcrumb.unnamed'));
   // Breadcrumb: parent grouping list → current grouping name. Tapping
   // the parent returns to the index view (Nielsen #3 user control,
   // Shneiderman #4 closure of the drill-down dialog).
@@ -1661,6 +1686,28 @@ for (const group of document.querySelectorAll('.sheet__options')) {
   // synthetic click to its control which bubbles back up, so a row-mounted
   // handler would run twice and the flip would undo itself.
   if (key === 'sort') {
+    // The arrow button: that field in the other direction, in one tap
+    // (Eroto, forum #477, 2026-12-03: "just open the menu and tap the down
+    // arrow"). Another field's arrow is a pick (the sheet closes, as picking
+    // its row does); the chosen row's arrow flips it and the sheet stays
+    // open, as tapping that row again does. Inside the label, a button's
+    // click never reaches the radio.
+    group.addEventListener('click', (e) => {
+      const arrow = e.target instanceof Element ? e.target.closest('.sheet__option-arrow') : null;
+      if (!arrow) return;
+      e.preventDefault();
+      e.stopPropagation();
+      const field = arrow.closest('.sheet__option')?.querySelector('input[name="sort"]')?.value;
+      if (!field || !SORT_FIELDS.some((o) => o.field === field)) return;
+      const [curField] = sortParts();
+      const dir = (uiState.sortDirs[field] || DEFAULT_SORT_DIRS[field]) === 'asc' ? 'desc' : 'asc';
+      uiState.sortDirs[field] = dir;
+      uiState.sort = `${field}:${dir}`;
+      saveFilterState();
+      syncControlsUI();
+      renderListIfActive();
+      if (field !== curField) closeSheet(sortSheetEl);
+    });
     group.addEventListener('click', (e) => {
       const input = e.target;
       if (!(input instanceof HTMLInputElement) || input.type !== 'radio') return;
@@ -1793,6 +1840,18 @@ refreshBtn.addEventListener('click', () => {
     .finally(() => {
       refreshBtn.classList.remove('header__action--spinning');
     });
+});
+
+// Back to the front: the desktop's theme, style and "Search also finds tags"
+// as they are now (read only at load before: manual test 2026-12-04). A
+// changed search setting rebuilds the search context and redraws a search.
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) return;
+  refreshRemoteDesktopPrefs().then((searchChanged) => {
+    if (!searchChanged) return;
+    searchContextMap = null;
+    if (searchInput && searchInput.value.trim()) rerenderCurrent();
+  });
 });
 
 document.addEventListener('visibilitychange', () => {
@@ -1958,6 +2017,8 @@ function loadRemoteTags({ force = false, check = false } = {}) {
       const data = await resp.json();
       if (known && data?.unchanged === true && data.version === known && remoteTags) return remoteTags;
       remoteTagsVersion = typeof data?.version === 'string' && data.version ? data.version : null;
+      // A new slice: a search context built with the old labels goes (forum #486).
+      searchContextMap = null;
       remoteTags = {
         videoTags: isPlainObject(data?.videoTags) ? data.videoTags : {},
         tags: (Array.isArray(data?.tags) ? data.tags : []).filter((tag) => isPlainObject(tag)
@@ -2313,7 +2374,7 @@ async function renderPlayer(id) {
     return;
   }
 
-  titleEl.textContent = video.name;
+  setTitleText(video.name);
   countEl.textContent = '';
 
   const wrap = document.createElement('div');
@@ -3346,6 +3407,11 @@ function buildPlayerControls(videoWrap, videoEl, video, opts = {}) {
   overlay.appendChild(gapChip);
 
   videoWrap.appendChild(overlay);
+
+  // Pinch to zoom a normal video (TedBaxter #475, 2026-12-02); Ctrl + scroll
+  // or a touchpad pinch in a computer's browser. A VR video's Flat view has
+  // its own pinch: while it is on this does nothing and goes back to 1x.
+  new PinchZoom({ videoWrap, videoEl, suspended: () => videoWrap.classList.contains('player__video-wrap--flat') });
 
   // ---------- state ----------
   let hideTimer = null;

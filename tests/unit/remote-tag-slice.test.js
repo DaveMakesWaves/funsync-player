@@ -80,8 +80,8 @@ describe('buildRemoteTagSlice', () => {
 
   it('re-sends on every store that changes a merge, on a pairing, and on the Stash switch (Stash S1)', () => {
     expect([...REMOTE_TAG_SETTING_PATHS].sort()).toEqual([
-      'library.associations', 'library.hiddenTags', 'library.scriptTags', 'library.tagSettings', 'library.userTags',
-      'stash.enabled', 'stash.useTagRules',
+      'library.associations', 'library.folderTags', 'library.hiddenTags', 'library.scriptTags', 'library.sources',
+      'library.tagSettings', 'library.userTags', 'stash.enabled', 'stash.useTagRules',
     ]);
   });
 });

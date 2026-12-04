@@ -375,17 +375,18 @@ describe('ButtplugSync', () => {
       expect(mockButtplug.stopAll).toHaveBeenCalled();
     });
 
-    // brokenobj #431 (2026-11-22): a Lovense Solace Pro kept going at its last
-    // speed on pause. Its one motor takes position AND an oscillate speed, and
-    // the StopDeviceCmd alone left the speed set: every sustained output is
-    // zeroed explicitly as well, on pause, at the end and on stop().
+    // Pause, the end and stop() zero every sustained output as well as the
+    // stop (added in v0.11.0 for brokenobj #431). Not for the Lovense Solace
+    // (Pro) since 2026-12-02: his check showed its stop (and Oscillate 0, the
+    // same command in Intiface) STARTS it moving, so it gets neither
+    // (buttplug-manager.js stopStartsMotion; buttplug-solace-hold.test.js).
     it('pause, ended and stop() zero every sustained output as well as StopDeviceCmd', async () => {
       const real = new (await import('../../renderer/js/buttplug-manager.js')).ButtplugManager();
       const sent = [];
       real._client = { stopAllDevices: vi.fn(async () => { sent.push('StopDeviceCmd'); }) };
       real._connected = true;
-      // The device config's Solace Pro: feature 0 is hw_position_with_duration AND oscillate.
-      Object.defineProperty(real, 'devices', { value: [{ index: 0, name: 'Lovense Solace Pro', canLinear: true, canOscillate: true, canVibrate: false, canRotate: false, canScalar: false }] });
+      // A device whose one feature takes position AND an oscillate speed, not a Solace.
+      Object.defineProperty(real, 'devices', { value: [{ index: 0, name: 'Position Oscillate Stroker', canLinear: true, canOscillate: true, canVibrate: false, canRotate: false, canScalar: false }] });
       real.sendOscillate = vi.fn(async (i, v) => { sent.push(`Oscillate ${i}=${v}`); });
       real.sendVibrate = vi.fn();
       real.sendRotate = vi.fn();
@@ -398,6 +399,35 @@ describe('ButtplugSync', () => {
         await new Promise((r) => setTimeout(r, 0));
         expect(sent).toContain('Oscillate 0=0');
         expect(sent).toContain('StopDeviceCmd');
+      }
+    });
+
+    it('pause, ended and stop() send a Lovense Solace Pro nothing: no Oscillate 0, no stop', async () => {
+      const real = new (await import('../../renderer/js/buttplug-manager.js')).ButtplugManager();
+      const sent = [];
+      real._client = { stopAllDevices: vi.fn(async () => { sent.push('StopDeviceCmd'); }) };
+      real._connected = true;
+      // The device config's Solace Pro: feature 0 is hw_position_with_duration AND oscillate.
+      const solace = {
+        index: 0,
+        name: 'Lovense Solace Pro',
+        hasOutput: (t) => t === 'HwPositionWithDuration' || t === 'Oscillate',
+        stop: vi.fn(async () => { sent.push('StopCmd 0'); }),
+      };
+      real._devices.set(0, solace);
+      real.sendOscillate = vi.fn(async (i, v) => { sent.push(`Oscillate ${i}=${v}`); });
+      const log = vi.spyOn(console, 'log').mockImplementation(() => {});
+      try {
+        for (const run of [(s) => s._handlePause(), (s) => s._handleEnded(), (s) => s.stop()]) {
+          sent.length = 0;
+          const s = new ButtplugSync({ videoPlayer: mockPlayer, buttplugManager: real, funscriptEngine: mockFunscript });
+          s.start();
+          run(s);
+          await new Promise((r) => setTimeout(r, 0));
+          expect(sent).toEqual([]);
+        }
+      } finally {
+        log.mockRestore();
       }
     });
 

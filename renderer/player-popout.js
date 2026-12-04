@@ -16,6 +16,7 @@ import { watchWcoClass } from './js/wco.js';
 import { layoutKey } from './js/keyboard-layout.js';
 import { localizeChordPart } from './js/keyboard-help.js';
 import { targetOwnsKey } from './js/keyboard.js';
+import { isStopAllKey } from './js/stop-all-key.js';
 import { playedSeconds, isAudioPath } from './js/video-load-check.js';
 import { setPlayerAudioTile } from './js/player-audio-tile.js';
 import { setEdgeCarryNotice } from './js/edge-hold-carry.js';
@@ -587,6 +588,14 @@ function setupPlayer() {
   // fullscreen, never the window's (Dave 2026-11-22).
   window.funsync?.onMenuToggleFullscreen?.(() => videoPlayer?.toggleFullscreen());
   window.addEventListener('keydown', (e) => {
+    // Shift+Space: Stop all (DESIGN.md §2.15), before any control keeps the
+    // key (an open ⋮ menu kept it). This window's video pauses at once; main
+    // stops every device and every other source.
+    if (isStopAllKey(e)) {
+      e.preventDefault();
+      if (!e.repeat) { video.pause(); send(makeMessage(STOP_ALL)); }
+      return;
+    }
     // The main window's rule (keyboard.js targetOwnsKey, C-01): a focused
     // control keeps only the keys it uses. This returned for ANY focused
     // <input>, so the volume slider, once Tab had focused it, swallowed
@@ -598,10 +607,9 @@ function setupPlayer() {
     // another alphabet, so K, F, M, J, L, P, N work on a Russian or Korean
     // layout too; they matched e.key ('л', 'а', …) and did nothing (CB-07).
     switch (layoutKey(e)) {
-      // Shift+Space: Stop all (DESIGN.md §2.15). This window's video pauses
-      // at once; main stops every device and every other source.
       case ' ':
         e.preventDefault();
+        // With Ctrl / Alt / Meta as well: still Stop all here, never play.
         if (e.shiftKey) { video.pause(); send(makeMessage(STOP_ALL)); break; }
         videoPlayer.togglePlay();
         break;

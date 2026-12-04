@@ -104,6 +104,41 @@ jobs:
           fi
           echo "OK: $COUNT emoji SVGs"
 
+      # ffmpeg/*.exe is gitignored, so before this step electron-builder's
+      # `extraFiles: from: ffmpeg/` copied an empty folder and NO Windows
+      # release shipped ffmpeg (found 2026-12-03 from a user's log, forum
+      # #479: every thumbnail a 500 "ffprobe not found", no durations, no
+      # remux, and the renderer's hidden-<video> thumbnail fallback made
+      # playback stutter). Local builds hid it: they pick up the developer's
+      # own ffmpeg/ folder. This is gyan.dev's 8.1 essentials build, the
+      # same build the local bundle uses, from its GitHub mirror (GitHub's
+      # CDN, no cloud-IP rate limits), pinned by tag and checked against
+      # GitHub's sha256 for the asset.
+      - name: Download ffmpeg (Windows)
+        if: matrix.os == 'windows-latest'
+        shell: pwsh
+        run: |
+          $ProgressPreference = 'SilentlyContinue'
+          $url = 'https://github.com/GyanD/codexffmpeg/releases/download/8.1/ffmpeg-8.1-essentials_build.zip'
+          $sha = '8748283d821613d930b0e7be685aaa9df4ca6f0ad4d0c42fd02622b3623463c6'
+          $zip = Join-Path $env:RUNNER_TEMP 'ffmpeg-win.zip'
+          for ($i = 1; $i -le 3; $i++) {
+            try { Invoke-WebRequest -Uri $url -OutFile $zip -UseBasicParsing; break }
+            catch { if ($i -eq 3) { throw }; Start-Sleep -Seconds 5 }
+          }
+          $got = (Get-FileHash $zip -Algorithm SHA256).Hash.ToLower()
+          if ($got -ne $sha) { throw "ffmpeg zip sha256 is $got, expected $sha" }
+          $out = Join-Path $env:RUNNER_TEMP 'ffmpeg-win'
+          Expand-Archive -Path $zip -DestinationPath $out -Force
+          New-Item -ItemType Directory -Force ffmpeg | Out-Null
+          foreach ($exe in 'ffmpeg.exe', 'ffprobe.exe') {
+            $src = Get-ChildItem -Path $out -Recurse -Filter $exe | Select-Object -First 1
+            if (-not $src) { throw "$exe is not in the ffmpeg zip" }
+            Copy-Item $src.FullName (Join-Path 'ffmpeg' $exe) -Force
+          }
+          & .\ffmpeg\ffmpeg.exe -hide_banner -version | Select-Object -First 1
+          & .\ffmpeg\ffprobe.exe -hide_banner -version | Select-Object -First 1
+
       - name: Download ffmpeg (Linux)
         if: matrix.os == 'ubuntu-latest'
         # Source: BtbN/FFmpeg-Builds. Hosted on GitHub's own CDN so
@@ -115,10 +150,9 @@ jobs:
         # retries for transient blips.
         run: |
           mkdir -p ffmpeg-linux
-          # Pinned to the 8.1 release line to match the Windows bundle
-          # (memory: "ffmpeg 8.1 bundled in ffmpeg/ directory"). When
-          # bumping the project to a newer ffmpeg version, update both
-          # the Windows bundle and this URL together.
+          # Pinned to the 8.1 release line to match the Windows step above.
+          # When bumping the project to a newer ffmpeg version, update both
+          # URLs (and the Windows sha256) together.
           wget --tries=3 --waitretry=5 -q \
             https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-n8.1-latest-linux64-gpl-8.1.tar.xz \
             -O ffmpeg-linux.tar.xz
@@ -167,6 +201,35 @@ jobs:
             find dist -maxdepth 3 -type d | head -30
             exit 1
           fi
+
+      # And prove ffmpeg shipped too. Until 2026-12-03 no Windows release did:
+      # the folder was empty on the runner, electron-builder copied nothing
+      # without complaint, and every local packaged test passed because it
+      # found the developer's own ffmpeg/. Each binary is run from where the
+      # backend's _find_binary looks for it (<install root>/ffmpeg/).
+      - name: Verify ffmpeg shipped inside the package
+        shell: bash
+        run: |
+          if [ "${{ matrix.os }}" = "windows-latest" ]; then
+            DIR=dist/win-unpacked/ffmpeg; EXT=.exe
+          else
+            DIR=dist/linux-unpacked/ffmpeg; EXT=
+          fi
+          for BIN in ffmpeg ffprobe; do
+            F="$DIR/$BIN$EXT"
+            if [ ! -f "$F" ]; then
+              echo "FATAL: $F missing. This installer has no $BIN: no thumbnails, no durations, no remux."
+              ls -la "$DIR" 2>/dev/null || echo "  ($DIR does not exist)"
+              exit 1
+            fi
+            SIZE=$(wc -c < "$F")
+            if [ "$SIZE" -lt 10000000 ]; then
+              echo "FATAL: $F is only $SIZE bytes, not a real build."
+              exit 1
+            fi
+            "$F" -hide_banner -version | head -1
+            echo "OK: $F ($SIZE bytes)"
+          done
 
       - name: Upload artifacts
         uses: actions/upload-artifact@v4

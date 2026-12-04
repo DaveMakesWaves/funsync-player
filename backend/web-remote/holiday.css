@@ -1,0 +1,161 @@
+/* ============================================================
+   Holiday, on the phone (2026-12-03, Dave: "make the web remote reflect
+   the theme set on desktop"). The desktop's Holiday interface style
+   (renderer/styles/holiday.css) with the same colours, mapped onto the
+   remote's own tokens, in Dark and in Light: the round logo with a gold
+   ring and a Santa hat, a snowman beside it, green active filters, a gold
+   selected tab, a faint still pattern of snow dots, and the falling snow
+   (never over a video).
+
+   holiday.js sets <html data-season="holiday" data-snow> from the desktop's
+   setting; every rule here is under [data-season="holiday"], so with Classic
+   or Modern this file changes nothing. Linked after polish.css; a rule that
+   must beat polish.css wins on specificity (it adds [data-season]).
+
+   No glow (Dave: no glows in FunSync graphics).
+   ============================================================ */
+
+:root[data-season="holiday"][data-style="modern"]:not([data-theme="light"]) {
+  --bg-primary: #0e1915;
+  --bg-secondary: #12231d;
+  --bg-card: #173027;
+  --bg-card-hover: #1e3d32;
+  --glass-bg: rgba(14, 25, 21, 0.78);
+  --text-primary: #ece7dc;
+  --text-secondary: #a9b3ab;
+  --accent: #e23f55;
+  --accent-hover: #ff6a7d;
+  --accent-soft: rgba(226, 63, 85, 0.15);
+  --accent-rgb: 226, 63, 85;
+  --control-hover: rgba(235, 245, 238, 0.07);
+  --border: rgba(217, 180, 90, 0.12);
+  --polish-hairline: rgba(217, 180, 90, 0.10);
+  --holiday-gold: #d9b45a;
+  --holiday-green: #3a9a68;
+  --holiday-green-soft: rgba(58, 154, 104, 0.16);
+  --holiday-green-text: #7fd0a4;
+  --holiday-snow-dots: rgba(255, 255, 255, 0.05);
+  --holiday-flake: rgba(255, 255, 255, 0.85);
+}
+
+:root[data-season="holiday"][data-style="modern"][data-theme="light"] {
+  --bg-primary: #f7f3ec;
+  --bg-secondary: #fffdf8;
+  --bg-card: #ffffff;
+  --bg-card-hover: #f0e9dd;
+  --glass-bg: rgba(247, 243, 236, 0.78);
+  --text-primary: #1b2621;
+  --text-secondary: #4d5b53;
+  --accent: #c41e3a;
+  --accent-hover: #a3172f;
+  --accent-soft: rgba(196, 30, 58, 0.10);
+  --accent-rgb: 196, 30, 58;
+  --control-hover: rgba(29, 70, 54, 0.06);
+  --border: rgba(29, 70, 54, 0.12);
+  --polish-hairline: rgba(29, 70, 54, 0.08);
+  --holiday-gold: #b8892f;
+  --holiday-green: #1f6b45;
+  --holiday-green-soft: rgba(31, 107, 69, 0.10);
+  --holiday-green-text: #1f6b45;
+  --holiday-snow-dots: rgba(29, 70, 54, 0.06);
+  --holiday-flake: rgba(140, 168, 182, 0.75);
+}
+
+/* Light: the header is pine green with its own light text, as the desktop's
+   nav bar is. */
+:root[data-season="holiday"][data-theme="light"] .header {
+  background: #1d4636;
+  border-bottom-color: #163829;
+  --text-primary: #ffffff;
+  --text-secondary: rgba(255, 255, 255, 0.78);
+  --control-hover: rgba(255, 255, 255, 0.10);
+  --border: rgba(255, 255, 255, 0.14);
+}
+:root[data-season="holiday"][data-theme="light"] .header__title,
+:root[data-season="holiday"][data-theme="light"] .header__count {
+  color: #ffffff;
+}
+
+/* The logo: a gold ring and a Santa hat (the desktop's nav-bar logo). */
+:root[data-season="holiday"] .header__logo {
+  border: 2px solid var(--holiday-gold);
+  margin-top: 6px;
+}
+:root[data-season="holiday"] .header__logo::after {
+  content: '';
+  position: absolute;
+  left: -3px;
+  top: -16px;
+  width: 30px;
+  height: 25px;
+  background: url('icons/holiday/santa-hat.svg') center / contain no-repeat;
+  transform: rotate(-10deg);
+  pointer-events: none;
+}
+/* The snowman, beside it (the desktop has it beside the library title). */
+:root[data-season="holiday"] .header__title--logo::after {
+  content: '';
+  display: inline-block;
+  flex: 0 0 auto;
+  width: 16px;
+  height: 21px;
+  margin: 6px 0 0 10px;
+  background: url('icons/holiday/snowman.svg') center / contain no-repeat;
+}
+
+/* Gold: the selected tab (the desktop's active-tab underline). */
+:root[data-season="holiday"] .nav-tabs__tab[aria-selected="true"] {
+  color: var(--holiday-gold);
+}
+
+/* Green touches: the active filter chips. */
+:root[data-season="holiday"][data-style="modern"] .filter-chip {
+  background: var(--holiday-green-soft);
+  border-color: var(--holiday-green);
+  color: var(--holiday-green-text);
+}
+:root[data-season="holiday"][data-style="modern"] .filter-chip:hover {
+  background: var(--holiday-green-soft);
+  filter: brightness(1.12);
+}
+
+/* A faint, still pattern of snow dots behind the lists. */
+:root[data-season="holiday"] .main {
+  background-image:
+    radial-gradient(circle, var(--holiday-snow-dots) 1.2px, transparent 1.8px),
+    radial-gradient(circle, var(--holiday-snow-dots) 1.8px, transparent 2.4px);
+  background-size: 137px 149px, 233px 211px;
+  background-position: 0 0, 71px 103px;
+}
+
+/* Falling snow (holiday.js mounts .holiday-snow once). Under the sticky
+   header and every sheet, never in the way of a tap. */
+.holiday-snow { display: none; }
+:root[data-season="holiday"]:not([data-snow="off"]) .holiday-snow {
+  display: block;
+  position: fixed;
+  inset: 0;
+  z-index: 5;
+  overflow: hidden;
+  pointer-events: none;
+}
+/* Never over a video: the player page. */
+:root[data-season="holiday"]:has(.player__video-wrap) .holiday-snow { display: none; }
+@media (prefers-reduced-motion: reduce) {
+  :root[data-season="holiday"] .holiday-snow { display: none; }
+}
+.holiday-snow i {
+  position: absolute;
+  top: -12px;
+  left: var(--x);
+  width: var(--s);
+  height: var(--s);
+  border-radius: 50%;
+  background: var(--holiday-flake);
+  opacity: var(--o);
+  animation: holiday-snow-fall var(--d) linear var(--delay) infinite;
+}
+@keyframes holiday-snow-fall {
+  from { transform: translate3d(0, -2vh, 0); }
+  to { transform: translate3d(var(--dx), 104vh, 0); }
+}

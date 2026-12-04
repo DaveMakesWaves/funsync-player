@@ -170,6 +170,29 @@ describe('the IPC and preload wiring', () => {
   });
 });
 
+// Dave, 2026-11-29: a Latest list "like eroscripts actual feed": the forum's
+// /latest with no `order` is by the last reply (bumped_at; checked live: a
+// thread from April with a reply today is near the top); order=created is Newest.
+describe('Latest vs Newest: which forum list each asks for', () => {
+  it('latest: no order (the forum\'s own Latest); newest: order=created; top: the top list; the IPC passes latest through', async () => {
+    const api = new EroScriptsAPI();
+    api.restoreSession('cookie123', 'dave');
+    globalThis.fetch = vi.fn(async () => response({ body: { topic_list: { topics: [] }, users: [] } }));
+    await api.latest('free', 2, { sort: 'latest' });
+    const latest = new URL(globalThis.fetch.mock.calls[0][0]);
+    expect(latest.pathname).toBe('/c/14/l/latest.json');
+    expect(latest.searchParams.get('order')).toBeNull();
+    expect(latest.searchParams.get('page')).toBe('2');
+    await api.latest('free', 0, { sort: 'newest' });
+    expect(new URL(globalThis.fetch.mock.calls[1][0]).searchParams.get('order')).toBe('created');
+    await api.latest('all', 0, { sort: 'top', period: 'weekly' });
+    expect(new URL(globalThis.fetch.mock.calls[2][0]).pathname).toBe('/c/scripts/l/top.json');
+    const fs = await import('node:fs');
+    const main = fs.readFileSync(new URL('../../electron/main.js', import.meta.url), 'utf8');
+    expect(main).toContain("sort: o.sort === 'top' || o.sort === 'latest' ? o.sort : 'newest',");
+  });
+});
+
 describe('the newest list with ANY of several tags (the Suggested feed, 2026-11-24)', () => {
   it('several tags: every one must match, unless anyTags; the IPC passes anyTags through', async () => {
     const api = new EroScriptsAPI();

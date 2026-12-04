@@ -122,6 +122,7 @@ import {
   SCRIPT_TAGS_KEY, TAG_MATCH, getScriptTags, linkScriptPost, undoLinkScriptPost, recordWithScriptPath,
 } from '../js/script-tags.js';
 import { eroscriptsRecordForTags } from '../js/video-options-model.js';
+import { FOLDER_TAGS_KEY, folderTagsOf, folderTagOptions, sourceRootsOf } from '../js/folder-tags.js';
 
 const TAG_SETTINGS_KEY = 'library.tagSettings';
 
@@ -621,6 +622,10 @@ class TagsSection {
     // Stash S1: the scene's tags, performers and studio (empty while off).
     const stash = this.stashRecord();
     if (stash) out.stash = { [this.path]: stash };
+    // Tags from folder names (forum #486; both switches off: none).
+    const folder = folderTagsOf(this.path, sourceRootsOf(this.ds?.get?.('library.sources')),
+      folderTagOptions(this.ds?.get?.(FOLDER_TAGS_KEY)));
+    if (folder.length) out.folder = { [this.path]: folder };
     return out;
   }
 
@@ -1046,6 +1051,18 @@ class TagsSection {
         fileRow.appendChild(el('span', 'video-options-tags__source-body',
           `${fileName(this.scriptPath)} · ${t('videoOptions.tags.source.tagCount', { count })}`));
         this.sourcesHost.appendChild(fileRow);
+      }
+
+      // Folder names (forum #486): while a switch is on and the video's
+      // folders give any (manual test 2026-12-04: the source showed on the
+      // chips with no line here).
+      const fromFolders = this.tags().filter((tag) => tag.sources.includes('folder')).length;
+      if (fromFolders > 0) {
+        const folderRow = el('div', 'video-options-tags__source video-options-tags__source--folder');
+        folderRow.appendChild(el('span', 'video-options-tags__source-name', t('library.filterTagSourceFolder')));
+        folderRow.appendChild(el('span', 'video-options-tags__source-body',
+          `${t('videoOptions.tags.source.tagCount', { count: fromFolders })} · ${t('videoOptions.tags.source.folderHint')}`));
+        this.sourcesHost.appendChild(folderRow);
       }
 
       const stashRow = this.stashRow();

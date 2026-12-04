@@ -22,6 +22,7 @@ import { binOs } from '../js/recycle-bin.js';
 import { edgeHoldAction } from '../js/pattern-source.js';
 import { createPatternSummaryRow, openPatternDrawer } from './pattern-drawer.js';
 import { StashSettingsBlock } from './settings-stash.js';
+import { UpdatesSettingsBlock } from './settings-updates.js';
 import { wireRailKeys } from '../js/rail-keys.js';
 
 // Interface size (V79). The steps and the default come from main's
@@ -81,8 +82,12 @@ const SETTINGS_DEFAULTS = {
   'library.folderScriptsAsVariants': false,
   // Off: cards look as they always did (P1 tags, Round 3). MUST match electron/store.js.
   'library.showTagsOnCards': false,
+  'library.folderTags': { brackets: false, folders: false },
+  'library.searchTags': false,
   // Off since 0.9.3 (promised to lr_x3). MUST match electron/store.js.
   'player.miniPlayer': false,
+  // MUST match electron/store.js.
+  'player.showWhatsNew': true,
 };
 
 // The keys v0.9.2 reads, as it stored them. A Pattern block never writes
@@ -202,6 +207,7 @@ export class SettingsPanel {
     onInlineHeatmapPlayheadChanged,
     onDeviceSimOpacityChanged,
     onLibraryDisplayChanged,
+    onManageTags,
     onNavHiddenChanged,
     onPickOrgasmScript,
     onClearOrgasmScript,
@@ -216,6 +222,8 @@ export class SettingsPanel {
     getStashVideos,
     onOpenStashCheck,
     onOpenElsewhere,
+    hasWhatsNew,
+    onShowWhatsNew,
   }) {
     this._settings = settings;
     // Settings > Sources > Stash (S1): Sync now sends the library's videos
@@ -225,6 +233,9 @@ export class SettingsPanel {
     this.onOpenStashCheck = onOpenStashCheck || null;
     // Settings search's Open for a setting outside Settings (app.js _openSettingElsewhere).
     this.onOpenElsewhere = onOpenElsewhere || null;
+    // Settings > Help > What's new: is there any, and open it (app.js).
+    this.hasWhatsNew = hasWhatsNew || (() => false);
+    this.onShowWhatsNew = onShowWhatsNew || null;
     // Filler test button. The panel owns no devices — app.js holds the sync
     // engines, so it hands back a start/stop pair and reports progress.
     this.onTestFillerPattern = onTestFillerPattern || null;
@@ -263,6 +274,8 @@ export class SettingsPanel {
     this.onInlineHeatmapPlayheadChanged = onInlineHeatmapPlayheadChanged || null;
     this.onDeviceSimOpacityChanged = onDeviceSimOpacityChanged || null;
     this.onLibraryDisplayChanged = onLibraryDisplayChanged || null;
+    // The tag manager (forum #486): Settings > Appearance > Library "Manage tags…".
+    this.onManageTags = typeof onManageTags === 'function' ? onManageTags : null;
     // Navigation bar section (#381): app.js re-applies the hidden map.
     this.onNavHiddenChanged = onNavHiddenChanged || null;
     this.onPickOrgasmScript = onPickOrgasmScript || null;
@@ -418,6 +431,9 @@ export class SettingsPanel {
     // hold an Undo; closing Settings ends both (an Undo moves to a toast).
     this._stashBlock?.destroy();
     this._stashBlock = null;
+    // Updates listens to the updater's events.
+    this._updatesBlock?.destroy();
+    this._updatesBlock = null;
     this._closeSettings = null;
     // The search ends with the dialog (its highlight is document-wide).
     this._searchQuery = '';
@@ -651,6 +667,9 @@ export class SettingsPanel {
         sections: [
           sec('sp-sec-report', 'feedback.sectionHeader'),
           sec('sp-sec-logs', 'settingsPanel.help.logsHeader'),
+          // Only when there is news: otherwise it would be an empty entry.
+          ...(this._whatsNewAvailable() ? [sec('sp-sec-whatsnew', 'settingsPanel.help.whatsNewHeader')] : []),
+          sec('sp-sec-updates', 'settingsPanel.updates.header'),
           sec('sp-sec-about', 'settingsPanel.help.aboutHeader'),
           sec('sp-sec-support', 'settingsPanel.support.header'),
         ],
@@ -1783,6 +1802,7 @@ export class SettingsPanel {
         <select id="sp-upnext-mode" class="settings-panel__input settings-panel__input--select" aria-describedby="sp-upnext-hint">
           <option value="auto">${t('settingsPanel.playback.upNextModeAuto')}</option>
           <option value="off">${t('settingsPanel.playback.upNextModeOff')}</option>
+          <option value="close">${t('settingsPanel.playback.upNextModeClose')}</option>
         </select>
         <button type="button" id="sp-upnext-mode-reset" class="settings-panel__field-reset" hidden title="${t('settingsPanel.playback.upNextResetMode')}" aria-label="${t('settingsPanel.playback.gapResetModeAria')}">↻</button>
       </div>
@@ -1798,6 +1818,7 @@ export class SettingsPanel {
         <button type="button" id="sp-autoplay-on-advance-reset" class="settings-panel__field-reset" hidden title="${t('settingsPanel.playback.autoplayOnAdvanceResetTitle')}" aria-label="${t('settingsPanel.playback.autoplayOnAdvanceResetAria')}">↻</button>
       </div>
       <div class="settings-panel__hint" id="sp-upnext-hint">${t('settingsPanel.playback.upNextHint')}</div>
+      <div class="settings-panel__hint" id="sp-upnext-close-hint" hidden>${t('settingsPanel.playback.upNextCloseHint')}</div>
     `;
     // Random variant fires on load, so it lives with the other
     // "what plays next and how" settings rather than under smoothing.
@@ -2266,14 +2287,25 @@ export class SettingsPanel {
       if (upNextMode) upNextMode.value = upNextModeVal;
       if (upNextCountdown) upNextCountdown.value = upNextCountSec;
       if (upNextCountdownVal) upNextCountdownVal.textContent = `${upNextCountSec}s`;
-      // Hide countdown row when mode is off (mirrors gap-skip pattern).
-      if (upNextCountdownRow) upNextCountdownRow.hidden = upNextModeVal === 'off';
+      // The countdown only for the card ('auto'); 'off' and 'close' (close the
+      // player at the end, lr_x3 forum #464) have none. 'close' says what it does.
+      const upNextCloseHint = panel.querySelector('#sp-upnext-close-hint');
+      const upNextCardHint = panel.querySelector('#sp-upnext-hint');
+      // One explanation at a time: the card's, or (with 'close') what closing does.
+      const showUpNextHints = (mode) => {
+        if (upNextCloseHint) upNextCloseHint.hidden = mode !== 'close';
+        if (upNextCardHint) upNextCardHint.hidden = mode === 'close';
+        upNextMode?.setAttribute('aria-describedby', mode === 'close' ? 'sp-upnext-close-hint' : 'sp-upnext-hint');
+      };
+      if (upNextCountdownRow) upNextCountdownRow.hidden = upNextModeVal !== 'auto';
+      showUpNextHints(upNextModeVal);
 
       upNextMode?.addEventListener('change', () => {
         const mode = upNextMode.value;
         const countdownSec = parseInt(upNextCountdown?.value, 10) || SETTINGS_DEFAULTS['player.upNext.countdownSec'];
         this._settings.set('player.upNext', { mode, countdownSec });
-        if (upNextCountdownRow) upNextCountdownRow.hidden = mode === 'off';
+        if (upNextCountdownRow) upNextCountdownRow.hidden = mode !== 'auto';
+        showUpNextHints(mode);
         if (this.onUpNextChanged) this.onUpNextChanged(mode, countdownSec);
       });
 
@@ -2295,7 +2327,7 @@ export class SettingsPanel {
         ? autoplaySaved
         : SETTINGS_DEFAULTS['player.autoplayOnAdvance'];
       if (autoplayCheckbox) autoplayCheckbox.checked = autoplayVal;
-      if (autoplayRow) autoplayRow.hidden = upNextModeVal === 'off';
+      if (autoplayRow) autoplayRow.hidden = upNextModeVal !== 'auto';
 
       autoplayCheckbox?.addEventListener('change', () => {
         this._settings.set('player.autoplayOnAdvance', !!autoplayCheckbox.checked);
@@ -2304,7 +2336,7 @@ export class SettingsPanel {
       // Keep the autoplay row in sync with Up Next mode visibility —
       // if the user turns Up Next off, the autoplay toggle hides too.
       upNextMode?.addEventListener('change', () => {
-        if (autoplayRow) autoplayRow.hidden = upNextMode.value === 'off';
+        if (autoplayRow) autoplayRow.hidden = upNextMode.value !== 'auto';
       });
 
       // Multi-Axis default playback. Toggle from Single → Multi opens
@@ -3111,6 +3143,12 @@ export class SettingsPanel {
     const cardHeatmapOn = this._settings.get('library.showCardHeatmap') === true;
     // Default OFF (`=== true`, store default false): a tag line on every card.
     const cardTagsOn = this._settings.get('library.showTagsOnCards') === true;
+    // Tags from folder names (forum #486): two opt-in switches, both off.
+    const folderTagsNow = this._settings.get('library.folderTags');
+    const folderBracketsOn = folderTagsNow?.brackets === true;
+    const folderWholeOn = folderTagsNow?.folders === true;
+    // Search also finds tags (forum #486): opt-in, off by default.
+    const searchTagsOn = this._settings.get('library.searchTags') === true;
     // Default ON (`!== false`): an invisible resume feature is no feature.
     // Still switchable — the bar is a visible record of what you watched.
     const resumeProgressOn = this._settings.get('library.showResumeProgress') !== false;
@@ -3138,6 +3176,25 @@ export class SettingsPanel {
         <input type="checkbox" id="sp-card-tags" class="settings-panel__input settings-panel__input--checkbox" ${cardTagsOn ? 'checked' : ''} aria-describedby="sp-card-tags-hint">
       </div>
       <div class="settings-panel__hint" id="sp-card-tags-hint">${t('settingsPanel.appearance.tagsOnCardsHint')}</div>
+      <div class="settings-panel__field">
+        <label class="settings-panel__field-label" for="sp-folder-tags-brackets">${t('settingsPanel.appearance.folderTagsBracketsLabel')}</label>
+        <input type="checkbox" id="sp-folder-tags-brackets" class="settings-panel__input settings-panel__input--checkbox" ${folderBracketsOn ? 'checked' : ''} aria-describedby="sp-folder-tags-brackets-hint">
+      </div>
+      <div class="settings-panel__hint" id="sp-folder-tags-brackets-hint">${t('settingsPanel.appearance.folderTagsBracketsHint')}</div>
+      <div class="settings-panel__field">
+        <label class="settings-panel__field-label" for="sp-folder-tags-whole">${t('settingsPanel.appearance.folderTagsWholeLabel')}</label>
+        <input type="checkbox" id="sp-folder-tags-whole" class="settings-panel__input settings-panel__input--checkbox" ${folderWholeOn ? 'checked' : ''} aria-describedby="sp-folder-tags-whole-hint">
+      </div>
+      <div class="settings-panel__hint" id="sp-folder-tags-whole-hint">${t('settingsPanel.appearance.folderTagsWholeHint')}</div>
+      <div class="settings-panel__field">
+        <label class="settings-panel__field-label" for="sp-search-tags">${t('settingsPanel.appearance.searchTagsLabel')}</label>
+        <input type="checkbox" id="sp-search-tags" class="settings-panel__input settings-panel__input--checkbox" ${searchTagsOn ? 'checked' : ''} aria-describedby="sp-search-tags-hint">
+      </div>
+      <div class="settings-panel__hint" id="sp-search-tags-hint">${t('settingsPanel.appearance.searchTagsHint')}</div>
+      <div class="settings-panel__field">
+        <span class="settings-panel__field-label" id="sp-manage-tags-label">${t('library.tagManagerTitle')}</span>
+        <button type="button" id="sp-manage-tags" class="settings-panel__add-btn" aria-labelledby="sp-manage-tags-label sp-manage-tags">${t('library.tagManagerButton')}</button>
+      </div>
       <div class="settings-panel__field">
         <label class="settings-panel__field-label" for="sp-resume-progress">${t('settingsPanel.appearance.resumeProgressLabel')}</label>
         <input type="checkbox" id="sp-resume-progress" class="settings-panel__input settings-panel__input--checkbox" ${resumeProgressOn ? 'checked' : ''} aria-describedby="sp-resume-progress-hint">
@@ -3174,6 +3231,26 @@ export class SettingsPanel {
         // Cards are built once: the tag line comes and goes with a re-render.
         if (this.onLibraryDisplayChanged) this.onLibraryDisplayChanged(!!e.target.checked);
       });
+    // Tags from folder names: one object, each switch written on its own
+    // with the other kept (read fresh: the other may have changed since).
+    const setFolderTags = (field, on) => {
+      const now = this._settings.get('library.folderTags');
+      const next = {
+        brackets: now?.brackets === true,
+        folders: now?.folders === true,
+      };
+      next[field] = !!on;
+      this._settings.set('library.folderTags', next);
+    };
+    librarySection.querySelector('#sp-folder-tags-brackets')
+      .addEventListener('change', (e) => setFolderTags('brackets', e.target.checked));
+    librarySection.querySelector('#sp-folder-tags-whole')
+      .addEventListener('change', (e) => setFolderTags('folders', e.target.checked));
+    librarySection.querySelector('#sp-search-tags')
+      .addEventListener('change', (e) => this._settings.set('library.searchTags', !!e.target.checked));
+    const manageTags = librarySection.querySelector('#sp-manage-tags');
+    if (this.onManageTags) manageTags.addEventListener('click', () => this.onManageTags());
+    else manageTags.closest('.settings-panel__field').hidden = true;
     librarySection.querySelector('#sp-resume-progress')
       .addEventListener('change', (e) => {
         this._settings.set('library.showResumeProgress', !!e.target.checked);
@@ -3447,6 +3524,31 @@ export class SettingsPanel {
     `;
     panel.appendChild(shortcutsSection);
 
+    // --- What's new -----------------------------------------------------
+    // Opens the newest release's news at any time, and turns the dialog
+    // after an update back on (its own checkbox turns it off). Not built
+    // while there is nothing to show.
+    if (this._whatsNewAvailable()) panel.appendChild(this._buildWhatsNewSection());
+
+    // --- Updates --------------------------------------------------------
+    // Check, Download and Restart Now from Settings (forum #485): before,
+    // the only way in was the toast shown once per launch.
+    // settings-updates.js owns it; a rebuild (a language change) replaces
+    // the old block, and closing Settings ends its listener.
+    // The new block is made before the old one goes, so its hold on the
+    // update toasts never lapses (a held toast would flash up and go).
+    const oldUpdatesBlock = this._updatesBlock;
+    this._updatesBlock = new UpdatesSettingsBlock({
+      onRestart: () => {
+        // The app is about to close: Settings goes first, as for What's new
+        // (the unsaved-edits question, if any, is not stacked on it).
+        this._closeSettings?.();
+        setTimeout(() => window.funsync?.updaterInstall?.(), 0);
+      },
+    });
+    oldUpdatesBlock?.destroy();
+    panel.appendChild(this._updatesBlock.el);
+
     // --- Section 4: About -----------------------------------------------
     // Version + project links. Read-only — purely informational
     // (Nielsen #1 visibility of system status). External links open in
@@ -3514,6 +3616,50 @@ export class SettingsPanel {
     const root = this._lookupRoot || panel;
     setTimeout(() => this._wireHelpTab(root), 0);
     return panel;
+  }
+
+  /**
+   * Is there any news to open? A failure here costs only its own section: it
+   * is asked while the dialog is being built, where a throw would leave
+   * Settings half built over a page that takes no clicks.
+   */
+  _whatsNewAvailable() {
+    try {
+      return !!this.hasWhatsNew?.();
+    } catch (err) {
+      console.warn("[Settings] What's new left out:", err?.message || err);
+      return false;
+    }
+  }
+
+  _buildWhatsNewSection() {
+    const section = document.createElement('div');
+    section.className = 'settings-panel__section';
+    section.id = 'sp-sec-whatsnew';
+    section.innerHTML = `
+      <h2 class="settings-panel__section-header">${t('settingsPanel.help.whatsNewHeader')}</h2>
+      <div class="settings-panel__hint" style="margin-bottom:10px">${t('settingsPanel.help.whatsNewBlurb')}</div>
+      <div style="display:flex;gap:8px;margin-bottom:10px">
+        <button id="sp-whats-new-open" class="settings-panel__add-btn" style="border-style:solid">${t('settingsPanel.help.whatsNewOpen')}</button>
+      </div>
+      <div class="settings-panel__field">
+        <label class="settings-panel__field-label" for="sp-whats-new-auto">${t('settingsPanel.help.whatsNewAuto')}</label>
+        <input type="checkbox" id="sp-whats-new-auto" class="settings-panel__input settings-panel__input--checkbox" aria-describedby="sp-whats-new-auto-hint">
+      </div>
+      <div class="settings-panel__hint" id="sp-whats-new-auto-hint">${t('settingsPanel.help.whatsNewAutoHint')}</div>
+    `;
+    const auto = section.querySelector('#sp-whats-new-auto');
+    const saved = this._settings.get('player.showWhatsNew');
+    auto.checked = typeof saved === 'boolean' ? saved : SETTINGS_DEFAULTS['player.showWhatsNew'];
+    auto.addEventListener('change', () => this._settings.set('player.showWhatsNew', auto.checked));
+    // Settings closes first, as for Open: dialogs never stack here, and the
+    // checkbox in the one that opens is this same setting.
+    section.querySelector('#sp-whats-new-open').addEventListener('click', () => {
+      const go = this.onShowWhatsNew;
+      this._closeSettings?.();
+      if (go) setTimeout(() => go(), 0);
+    });
+    return section;
   }
 
   _wireHelpTab(panel) {

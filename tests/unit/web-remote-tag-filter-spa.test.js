@@ -175,6 +175,25 @@ describe('the phone\u2019s Tags filter (P1 tags)', () => {
     expect(tagBox('device:the-handy').checked).toBe(true);
   });
 
+  // Forum #486 (Dave 2026-12-04): All / Any, as on the desktop.
+  it('All / Any: the switch widens to any picked tag and back, in German, never stored', async () => {
+    const modeRadio = (v) => document.querySelector(`#tagFilterGroup input[name="tagMode"][value="${v}"]`);
+    const setMode = (v) => { const r = modeRadio(v); r.checked = true; r.dispatchEvent(new Event('change', { bubbles: true })); };
+    expect(modeRadio('all').checked).toBe(true);
+    expect(modeRadio('all').closest('label').textContent).toBe(DE.webRemote.filterSheet.tagModeAll);
+    expect(modeRadio('any').closest('label').textContent).toBe(DE.webRemote.filterSheet.tagModeAny);
+    expect(modeRadio('all').closest('.sheet__options').getAttribute('aria-label')).toBe(DE.webRemote.filterSheet.tagModeAria);
+    tick('device:osr2');                                   // the handy AND osr2: none
+    expect(await showsOnly([])).toBe(true);
+    setMode('any');                                        // the handy OR osr2
+    expect(await showsOnly(['Alpha Scene', 'Charlie Clip'])).toBe(true);
+    expect(modeRadio('any').checked).toBe(true);
+    expect(JSON.stringify(JSON.parse(localStorage.getItem('funsync.remote.ui') || '{}'))).not.toContain('tagMode');
+    setMode('all');
+    tick('device:osr2', false);
+    expect(await showsOnly(['Alpha Scene'])).toBe(true);
+  });
+
   it('the tag filter is never stored (not remembered across launches)', () => {
     // A stored change (the view toggle) writes the phone's UI state.
     document.getElementById('viewToggle').click();
@@ -182,6 +201,7 @@ describe('the phone\u2019s Tags filter (P1 tags)', () => {
     const stored = JSON.parse(localStorage.getItem('funsync.remote.ui') || '{}');
     expect(stored.view).toBeDefined();
     expect(stored).not.toHaveProperty('tags');
+    expect(stored).not.toHaveProperty('tagMode');
     expect(JSON.stringify(stored)).not.toContain('the-handy');
   });
 

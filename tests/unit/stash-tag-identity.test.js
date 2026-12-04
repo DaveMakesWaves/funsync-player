@@ -339,7 +339,8 @@ describe('Trust check through the index', () => {
 
 describe('Tags from: Stash', () => {
   it('is in the facet, between EroScripts and the script file', () => {
-    expect(SOURCE_FACET).toEqual(['eroscripts', 'stash', 'funscript', 'user']);
+    // + folder names (forum #486, 2026-12-04), last.
+    expect(SOURCE_FACET).toEqual(['eroscripts', 'stash', 'funscript', 'user', 'folder']);
   });
 
   it('counts the videos that show a Stash tag, and filters to them', () => {

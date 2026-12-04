@@ -1712,6 +1712,142 @@ html.backend-banner-shown body > .modal-overlay > .modal-panel {
   opacity: 0.85;
 }
 
+/* === What's new after an update (whats-new-modal.js) ===
+ *
+ * Only the list scrolls, so the checkbox and Done stay in reach in a short
+ * window. The body keeps its own scrolling for a window too short even for
+ * the list's smallest height.
+ */
+.modal-panel--whats-new {
+  max-width: 560px;
+}
+
+.modal-panel--whats-new .modal-body {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-height: 0;
+}
+
+.whats-new__list {
+  flex: 0 1 auto;
+  min-height: 96px;
+  overflow-y: auto;
+  /* Room for the focus ring, which the scroll box would cut off. */
+  padding: 4px;
+  margin: -4px;
+  border-radius: 6px;
+}
+
+.whats-new__list:focus {
+  outline: none;
+}
+
+.whats-new__list:focus-visible {
+  outline: 2px solid var(--border-strong);
+  outline-offset: -2px;
+}
+
+.whats-new__section + .whats-new__section {
+  margin-top: 18px;
+}
+
+.whats-new__heading {
+  margin: 0 0 8px;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text-secondary);
+}
+
+.whats-new__items {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.whats-new__item {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.whats-new__words {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.whats-new__item-title {
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.whats-new__item-text {
+  margin-top: 2px;
+  font-size: 13px;
+  line-height: 1.45;
+  color: var(--text-secondary);
+}
+
+.whats-new__open {
+  flex: none;
+  min-height: 36px;
+}
+
+.whats-new__notes {
+  flex: none;
+  align-self: flex-start;
+  min-height: 36px;
+  padding: 0;
+  border: none;
+  background: none;
+  color: var(--text-primary);
+  font-family: inherit;
+  font-size: 13px;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+  cursor: pointer;
+}
+
+.whats-new__foot {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  padding-top: 12px;
+  border-top: 1px solid var(--border-subtle);
+}
+
+.whats-new__foot .modal-btn {
+  flex: none;
+  min-height: 36px;
+}
+
+.whats-new__choice {
+  min-width: 0;
+}
+
+.whats-new__check {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 36px;
+  font-size: 13px;
+  color: var(--text-primary);
+  cursor: pointer;
+}
+
+.whats-new__hint {
+  font-size: 12px;
+  line-height: 1.4;
+  color: var(--text-secondary);
+}
+
 /* === Feedback (Report a Problem) modal ===
  *
  * Form panel — uses the per-field label/input/hint pattern (DESIGN §2.3

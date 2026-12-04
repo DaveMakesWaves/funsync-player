@@ -504,7 +504,11 @@ export class Modal {
               if (newId) {
                 close(newId);
               } else {
+                // Cancelled: back on this list. The name dialog gave the focus
+                // back while this button was disabled, so it went to <body>,
+                // where Space plays the video behind the dialog (#470).
                 btn.disabled = false;
+                btn.focus({ preventScroll: true });
               }
             } catch (err) {
               btn.disabled = false;

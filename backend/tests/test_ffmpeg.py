@@ -614,6 +614,240 @@ class TestGenerateSingleThumbnail:
         assert codes[0][0] is True and codes[0][1] != 0
         assert codes[-1] == (False, 0)
 
+    # --- Forum #486 (ZeroScripts, 2026-12-04): colour info the scaler refuses --
+    #
+    # An MP4 whose `colr` box says "reserved" for primaries / transfer makes
+    # ffmpeg 8's scale filter fail ("Unsupported input ... prim:reserved"); a
+    # reserved matrix fails at the graph input ("Invalid color space"). Every
+    # thumbnail of such a file failed, and the library fell back to a hidden
+    # <video> decode that was never saved.
+
+    _COLOUR_REFUSED = (
+        "[swscaler @ 000002c6e5e9ba40] Unsupported input (Error number -129 occurred): "
+        "fmt:yuv420p csp:unknown prim:reserved trc:unknown -> fmt:yuv420p csp:unknown prim:reserved trc:unknown\n"
+        "[vf#0:0 @ 000002c6e4c600c0] Error while filtering: Error number -129 occurred\n"
+    )
+
+    def _patch_colour(self, monkeypatch, tmp_path, *, keyframe_ok=True, override_works=True):
+        """run_silent fake for a file whose colour info the scaler refuses:
+        without the BT.709 override every frame that reaches the scaler fails
+        with _COLOUR_REFUSED. `keyframe_ok=False`: the keyframe-only decode
+        gives no frame at all (V31), so nothing reaches the scaler."""
+        from services import ffmpeg as ffmpeg_mod
+        from unittest.mock import MagicMock
+
+        monkeypatch.setattr(ffmpeg_mod, "get_metadata", lambda _p: {
+            "duration": 120.0, "width": 1920, "height": 1080,
+        })
+        monkeypatch.setattr(
+            ffmpeg_mod, "tempfile",
+            type("T", (), {"gettempdir": staticmethod(lambda: str(tmp_path))})
+        )
+        calls = []
+
+        def fake_run(args, **kw):
+            calls.append(list(args))
+            if "-skip_frame" in args and not keyframe_ok:
+                return MagicMock(returncode=234, stderr=self._NO_FRAME)
+            overridden = args[args.index("-vf") + 1].startswith("setparams=")
+            if not overridden or not override_works:
+                return MagicMock(returncode=4294967167, stderr=self._COLOUR_REFUSED)
+            with open(args[args.index("-y") + 1], "wb") as f:
+                f.write(b"\xff\xd8\xff")
+            return MagicMock(returncode=0, stderr="")
+
+        monkeypatch.setattr(ffmpeg_mod, "run_silent", fake_run)
+        return calls
+
+    def _assert_colour_override(self, args, vf="scale=320:-2"):
+        assert args[args.index("-vf") + 1] == (
+            "setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709," + vf)
+        # The matrix is a DECODER option: it must come before -i.
+        i = args.index("-colorspace")
+        assert args[i + 1] == "bt709" and i < args.index("-i")
+
+    def test_refused_colour_info_is_retried_as_bt709(self, monkeypatch, tmp_path):
+        """#486: the first run fails with the scaler's colour refusal; the
+        retry overrides the colour info and keeps everything else (the
+        keyframe-only decode, the seek, one frame, the same temp file)."""
+        from services.ffmpeg import generate_single_thumbnail
+
+        video = tmp_path / "reserved.mp4"
+        video.write_bytes(b"placeholder")
+        calls = self._patch_colour(monkeypatch, tmp_path)
+
+        result = generate_single_thumbnail(str(video), seek_pct=0.1, width=320)
+
+        assert os.path.exists(result["path"])
+        assert len(calls) == 2
+        first, retry = calls
+        assert "-colorspace" not in first
+        assert first[first.index("-vf") + 1] == "scale=320:-2"
+        self._assert_colour_override(retry)
+        assert "-skip_frame" in retry
+        assert retry[retry.index("-ss") + 1] == first[first.index("-ss") + 1]
+        assert retry[retry.index("-frames:v") + 1] == "1"
+        assert retry[retry.index("-y") + 1] == first[first.index("-y") + 1]
+
+    def test_refused_colour_info_after_the_keyframe_retry(self, monkeypatch, tmp_path):
+        """A short clip with refused colour info: the keyframe-only decode
+        gives no frame (V31), the retry without -skip_frame reaches the
+        scaler and is refused, and a third run with the override works."""
+        from services.ffmpeg import generate_single_thumbnail
+
+        video = tmp_path / "short-reserved.mp4"
+        video.write_bytes(b"placeholder")
+        calls = self._patch_colour(monkeypatch, tmp_path, keyframe_ok=False)
+
+        result = generate_single_thumbnail(str(video), seek_pct=0.1, width=320)
+
+        assert os.path.exists(result["path"])
+        assert len(calls) == 3
+        assert "-skip_frame" in calls[0] and "-colorspace" not in calls[0]
+        assert "-skip_frame" not in calls[1] and "-colorspace" not in calls[1]
+        assert "-skip_frame" not in calls[2]
+        self._assert_colour_override(calls[2])
+
+    def test_exact_frame_with_refused_colour_info_is_retried_once(self, monkeypatch, tmp_path):
+        """A user-picked frame (exact) gets the colour retry too, still
+        frame-accurate (no -skip_frame)."""
+        from services.ffmpeg import generate_single_thumbnail
+
+        video = tmp_path / "reserved.mp4"
+        video.write_bytes(b"placeholder")
+        calls = self._patch_colour(monkeypatch, tmp_path)
+
+        result = generate_single_thumbnail(str(video), seek_pct=0.5, width=320, exact=True)
+
+        assert os.path.exists(result["path"])
+        assert len(calls) == 2
+        assert all("-skip_frame" not in c for c in calls)
+        self._assert_colour_override(calls[1])
+
+    def test_colour_override_that_also_fails_is_reported_not_looped(self, monkeypatch, tmp_path):
+        """The override is tried, never repeated: a file it does not help
+        fails with the scaler's message after a bounded number of runs."""
+        from services.ffmpeg import generate_single_thumbnail
+
+        video = tmp_path / "reserved.mp4"
+        video.write_bytes(b"placeholder")
+        calls = self._patch_colour(monkeypatch, tmp_path, override_works=False)
+
+        with pytest.raises(RuntimeError) as exc:
+            generate_single_thumbnail(str(video), seek_pct=0.1, width=320)
+
+        assert "Unsupported input" in str(exc.value)
+        # colour retry, then the keyframe retry (already overridden: no 4th run)
+        assert len(calls) == 3
+        assert sum(1 for c in calls if "-colorspace" in c) == 2
+
+    def test_other_failures_never_get_the_colour_override(self, monkeypatch, tmp_path):
+        """Only the scaler's colour refusal earns the override: a file that
+        fails for another reason must not have its colour info relabelled."""
+        from services.ffmpeg import generate_single_thumbnail
+
+        video = tmp_path / "broken.mp4"
+        video.write_bytes(b"placeholder")
+        calls = self._patch_failing_keyframe_decode(monkeypatch, tmp_path, retry_works=False)
+
+        with pytest.raises(RuntimeError):
+            generate_single_thumbnail(str(video), seek_pct=0.1, width=320)
+        assert all("-colorspace" not in c["args"] for c in calls)
+        assert all(not c["args"][c["args"].index("-vf") + 1].startswith("setparams") for c in calls)
+
+    def test_colour_error_matcher(self):
+        from services.ffmpeg import _is_colour_error
+
+        assert _is_colour_error(self._COLOUR_REFUSED)
+        assert _is_colour_error("... trc:reserved -> ...")
+        assert _is_colour_error("[graph -1 input from stream 0:0 @ 0x1] Invalid color space")
+        assert not _is_colour_error(self._NO_FRAME)
+        assert not _is_colour_error("moov atom not found")
+        assert not _is_colour_error(None)
+
+    def test_colour_override_is_idempotent(self):
+        from services.ffmpeg import _with_colour_override
+
+        cmd = ["ffmpeg", "-ss", "1", "-i", "C:/v.mp4", "-frames:v", "1", "-vf", "scale=320:-2", "-y", "o.jpg"]
+        once = _with_colour_override(cmd)
+        assert _with_colour_override(once) == once
+        assert cmd == ["ffmpeg", "-ss", "1", "-i", "C:/v.mp4", "-frames:v", "1", "-vf", "scale=320:-2", "-y", "o.jpg"]
+
+    def _reserved_colour_clip(self, tmp_path, field):
+        """A REAL 4 s clip whose MP4 `colr` box says reserved (3) for `field`
+        (color_primaries / color_trc / colorspace), or None without ffmpeg."""
+        import shutil
+        import subprocess
+        from services import ffmpeg as ffmpeg_mod
+
+        ffmpeg_bin = ffmpeg_mod.FFMPEG
+        if not (os.path.isabs(ffmpeg_bin) and os.path.exists(ffmpeg_bin)) and not shutil.which(ffmpeg_bin):
+            return None
+        plain = tmp_path / "plain.mp4"
+        if not plain.exists():
+            subprocess.run(
+                [ffmpeg_bin, "-nostdin", "-hide_banner", "-loglevel", "error", "-y",
+                 "-f", "lavfi", "-i", "testsrc2=size=320x240:rate=30", "-t", "4",
+                 "-c:v", "libx264", "-g", "30", "-pix_fmt", "yuv420p", str(plain)],
+                check=True, capture_output=True,
+            )
+        clip = tmp_path / f"reserved-{field}.mp4"
+        subprocess.run(
+            [ffmpeg_bin, "-nostdin", "-hide_banner", "-loglevel", "error", "-y", "-i", str(plain),
+             "-c", "copy", f"-{field}", "3", "-movflags", "+write_colr", str(clip)],
+            check=True, capture_output=True,
+        )
+        return clip
+
+    @pytest.mark.parametrize("field", ["color_primaries", "color_trc", "colorspace"])
+    def test_real_ffmpeg_reserved_colour_clip_gets_a_thumbnail(self, monkeypatch, tmp_path, _isolated_metadata_cache, field):
+        """#486 against the REAL ffmpeg: the plain command fails on the clip
+        (the reproduction), the override makes a real JPEG."""
+        from services import ffmpeg as ffmpeg_mod
+        from services.ffmpeg import generate_single_thumbnail
+
+        clip = self._reserved_colour_clip(tmp_path, field)
+        if clip is None:
+            pytest.skip("ffmpeg not available")
+        monkeypatch.setattr(
+            ffmpeg_mod, "tempfile",
+            type("T", (), {"gettempdir": staticmethod(lambda: str(tmp_path))})
+        )
+        real_run = ffmpeg_mod.run_silent
+        runs = []
+
+        def spy(args, **kw):
+            r = real_run(args, **kw)
+            if "-frames:v" in args:
+                runs.append(("-colorspace" in args, r.returncode))
+            return r
+
+        monkeypatch.setattr(ffmpeg_mod, "run_silent", spy)
+
+        result = generate_single_thumbnail(str(clip), seek_pct=0.1, width=160)
+
+        with open(result["path"], "rb") as f:
+            assert f.read(2) == b"\xff\xd8", "not a JPEG"
+        # The reproduction itself: the plain run was refused, the override worked.
+        assert runs[0][0] is False and runs[0][1] != 0
+        assert runs[-1] == (True, 0)
+
+    def test_real_ffmpeg_reserved_colour_clip_gets_a_preview_strip(self, monkeypatch, tmp_path, _isolated_metadata_cache):
+        """#486: the hover preview strip used the same scale filter and failed
+        on the same file."""
+        from services import ffmpeg as ffmpeg_mod
+        from services.ffmpeg import generate_thumbnails
+
+        clip = self._reserved_colour_clip(tmp_path, "color_primaries")
+        if clip is None:
+            pytest.skip("ffmpeg not available")
+        out = tmp_path / "strip"
+        manifest = generate_thumbnails(str(clip), output_dir=str(out), interval=1, width=160, height=90)
+        assert manifest["count"] >= 3
+        for t in manifest["thumbnails"]:
+            with open(t["path"], "rb") as f:
+                assert f.read(2) == b"\xff\xd8"
+
     # --- FT-084: a cut-off JPEG is never a cache hit ---------------------------
     #
     # ffmpeg wrote straight to the cache name, a run killed by the 25 s

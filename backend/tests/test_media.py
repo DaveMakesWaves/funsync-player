@@ -591,7 +591,8 @@ async def test_speed_probe_reads_a_bom_funscript(client, tmp_path, monkeypatch):
     assert entry["avgSpeed"] == 250
     assert entry["maxSpeed"] == 250
     stats = (await client.get("/api/media/speed-stats")).json()
-    assert stats[fs_path] == {"avgSpeed": 250, "maxSpeed": 250}
+    # Forum #486: and the device-speed shares (250 u/s is under every device's top).
+    assert stats[fs_path] == {"avgSpeed": 250, "maxSpeed": 250, "overCap": {"320": 0, "360": 0, "364": 0, "640": 0}}
 
 
 @pytest.mark.anyio
@@ -639,7 +640,7 @@ def test_speed_probe_queues_a_video_registered_without_stats(tmp_path, monkeypat
     register_videos([
         {"path": str(tmp_path / "A.mp4"), "name": "A.mp4", "funscriptPath": unknown},
         {"path": str(tmp_path / "B.mp4"), "name": "B.mp4", "funscriptPath": known,
-         "avgSpeed": 250, "maxSpeed": 250},
+         "avgSpeed": 250, "maxSpeed": 250, "overCap": {"320": 0, "360": 0, "364": 0, "640": 0}},
     ])
 
     # Probed for SPEED: only the unknown one. Since the funscript metadata

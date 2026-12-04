@@ -48,7 +48,7 @@ def reset_user_data_dir():
 async def test_returns_en_when_user_data_dir_not_set(client):
     res = await client.get("/api/remote/locale")
     assert res.status_code == 200
-    assert res.json() == {"locale": "en", "theme": "dark"}
+    assert res.json() == {"locale": "en", "theme": "dark", "style": "classic", "snow": True, "searchTags": False}
 
 
 @pytest.mark.anyio
@@ -57,7 +57,7 @@ async def test_returns_en_when_config_json_missing(client, tmp_user_data):
     set_user_data_dir(tmp_user_data)
     res = await client.get("/api/remote/locale")
     assert res.status_code == 200
-    assert res.json() == {"locale": "en", "theme": "dark"}
+    assert res.json() == {"locale": "en", "theme": "dark", "style": "classic", "snow": True, "searchTags": False}
 
 
 @pytest.mark.anyio
@@ -67,7 +67,7 @@ async def test_returns_en_when_config_json_malformed(client, tmp_user_data):
     set_user_data_dir(tmp_user_data)
     res = await client.get("/api/remote/locale")
     assert res.status_code == 200
-    assert res.json() == {"locale": "en", "theme": "dark"}
+    assert res.json() == {"locale": "en", "theme": "dark", "style": "classic", "snow": True, "searchTags": False}
 
 
 @pytest.mark.anyio
@@ -78,7 +78,7 @@ async def test_returns_locale_from_config(client, tmp_user_data):
     set_user_data_dir(tmp_user_data)
     res = await client.get("/api/remote/locale")
     assert res.status_code == 200
-    assert res.json() == {"locale": "zh", "theme": "dark"}
+    assert res.json() == {"locale": "zh", "theme": "dark", "style": "classic", "snow": True, "searchTags": False}
 
 
 @pytest.mark.anyio
@@ -90,7 +90,7 @@ async def test_returns_en_when_language_field_missing(client, tmp_user_data):
     set_user_data_dir(tmp_user_data)
     res = await client.get("/api/remote/locale")
     assert res.status_code == 200
-    assert res.json() == {"locale": "en", "theme": "dark"}
+    assert res.json() == {"locale": "en", "theme": "dark", "style": "classic", "snow": True, "searchTags": False}
 
 
 @pytest.mark.anyio
@@ -102,7 +102,7 @@ async def test_returns_en_when_language_field_wrong_type(client, tmp_user_data):
     set_user_data_dir(tmp_user_data)
     res = await client.get("/api/remote/locale")
     assert res.status_code == 200
-    assert res.json() == {"locale": "en", "theme": "dark"}
+    assert res.json() == {"locale": "en", "theme": "dark", "style": "classic", "snow": True, "searchTags": False}
 
 
 @pytest.mark.anyio
@@ -115,9 +115,49 @@ async def test_returns_saved_theme(client, tmp_user_data):
         f.write(_json.dumps({"settings": {"player": {"language": "de", "theme": "light"}}}))
     set_user_data_dir(tmp_user_data)
     res = await client.get("/api/remote/locale")
-    assert res.json() == {"locale": "de", "theme": "light"}
+    assert res.json() == {"locale": "de", "theme": "light", "style": "classic", "snow": True, "searchTags": False}
 
     with open(cfg, "w", encoding="utf-8") as f:
         f.write(_json.dumps({"settings": {"player": {"theme": "neon"}}}))
     res = await client.get("/api/remote/locale")
     assert res.json()["theme"] == "dark"
+
+
+@pytest.mark.anyio
+async def test_returns_interface_style_and_snow(client, tmp_user_data):
+    """The phone follows the desktop's Interface style (2026-12-03): classic,
+    modern or holiday; anything else, or never set, is classic, as the desktop
+    reads it. Holiday's Falling snow is on unless set false."""
+    cfg = os.path.join(tmp_user_data, "config.json")
+    set_user_data_dir(tmp_user_data)
+    for saved, expected in (("holiday", "holiday"), ("modern", "modern"), ("classic", "classic"), ("neon", "classic"), (None, "classic")):
+        player = {"uiStyle": saved} if saved is not None else {}
+        with open(cfg, "w", encoding="utf-8") as f:
+            json.dump({"settings": {"player": player}}, f)
+        res = await client.get("/api/remote/locale")
+        assert res.json()["style"] == expected, saved
+        assert res.json()["snow"] is True
+    for saved, expected in ((False, False), (True, True), ("no", True)):
+        with open(cfg, "w", encoding="utf-8") as f:
+            json.dump({"settings": {"player": {"uiStyle": "holiday", "holidaySnow": saved}}}, f)
+        res = await client.get("/api/remote/locale")
+        assert res.json()["snow"] is expected, saved
+
+
+@pytest.mark.anyio
+async def test_returns_search_tags_switch(client, tmp_user_data):
+    """Forum #486 (2026-12-04): the desktop's "Search also finds tags"
+    (settings.library.searchTags) reaches the phone; on only when exactly
+    true, off when never set or anything else."""
+    cfg = os.path.join(tmp_user_data, "config.json")
+    set_user_data_dir(tmp_user_data)
+    for saved, expected in ((True, True), (False, False), ("yes", False), (None, False), (1, False)):
+        library = {"searchTags": saved} if saved is not None else {}
+        with open(cfg, "w", encoding="utf-8") as f:
+            json.dump({"settings": {"library": library}}, f)
+        res = await client.get("/api/remote/locale")
+        assert res.json()["searchTags"] is expected, saved
+    with open(cfg, "w", encoding="utf-8") as f:
+        json.dump({"settings": {"library": "damaged"}}, f)
+    res = await client.get("/api/remote/locale")
+    assert res.json()["searchTags"] is False

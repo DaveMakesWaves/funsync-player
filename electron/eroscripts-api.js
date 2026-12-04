@@ -992,7 +992,8 @@ class EroScriptsAPI {
    * ... free or paid, as long as they are marked as scripts"). `price`:
    * 'free' = Free Scripts (14), 'paid' = Paid Scripts (15), anything else =
    * the Scripts category, of which only those two are kept. Newest first by
-   * when the thread was started (Discourse's latest, order=created), a page at
+   * when the thread was started (Discourse's latest, order=created; sort
+   * 'latest': the last reply first, sort 'top': most liked), a page at
    * a time (0 first). Same result shape as search(); `more` = another page.
    * Logged in only: the script categories are hidden from guests.
    */
@@ -1002,10 +1003,14 @@ class EroScriptsAPI {
     }
     const p = Number.isSafeInteger(Number(page)) && Number(page) >= 0 ? Number(page) : 0;
     const cat = price === 'free' ? '/c/14' : price === 'paid' ? '/c/15' : '/c/scripts';
-    // Most liked: Discourse's top list for a period; Newest: started newest first.
+    // Most liked: Discourse's top list for a period; Newest: started newest
+    // first; Latest: the forum's own Latest list, no `order`, so by the last
+    // reply (bumped_at; an old thread with a new reply is back on top, checked
+    // live 2026-11-29).
     const top = sort === 'top';
     const per = TOP_PERIODS.includes(period) ? period : 'all';
-    const params = new URLSearchParams(top ? { period: per, page: String(p) } : { order: 'created', page: String(p) });
+    const params = new URLSearchParams(top ? { period: per, page: String(p) }
+      : sort === 'latest' ? { page: String(p) } : { order: 'created', page: String(p) });
     // Tag filters (VR / 2D, length, multi-axis): every one must be on the
     // thread. `anyTags`: any one of them will do (the Suggested feed,
     // 2026-11-24: the library's taste tags, a post needs only one).

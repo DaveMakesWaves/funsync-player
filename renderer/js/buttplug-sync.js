@@ -249,13 +249,16 @@ export class ButtplugSync {
 
   /**
    * Stop every device: each sustained output set to 0 explicitly (vibrate,
-   * oscillate, rotate, scalar), then Intiface's StopDeviceCmd. The explicit
-   * zeros are there because the StopDeviceCmd alone left a Lovense Solace Pro
-   * running at its last speed on pause (brokenobj #431, 2026-11-22): its one
-   * motor takes both position moves and an oscillate speed (the device
-   * config's feature 0), and the stop did not set that speed to 0. The same
-   * zeros the stall hold already sends (stopSustainedOutputs). Fire-and-
-   * forget, so a slow or gone client never holds up the player.
+   * oscillate, rotate, scalar), then Intiface's stop. Fire-and-forget, so a
+   * slow or gone client never holds up the player. `where` goes to the
+   * manager for its log.
+   *
+   * The Lovense Solace (Pro) gets neither: the manager leaves it out
+   * (buttplug-manager.js stopStartsMotion). v0.11.0 added the explicit zeros
+   * for it (brokenobj #431), on the guess that Intiface's stop did not zero
+   * its oscillate speed. That guess was wrong: Intiface turns both into the
+   * same command, and brokenobj's check (2026-12-02) showed that command
+   * STARTS the toy moving.
    */
   _haltDevices(where) {
     const failed = (what) => (err) => {
@@ -265,10 +268,10 @@ export class ButtplugSync {
     const bp = this.buttplug;
     if (!bp) return;
     if (bp.connected !== false && typeof bp.stopSustainedOutputs === 'function') {
-      try { Promise.resolve(bp.stopSustainedOutputs()).catch(failed('ZERO-OUTPUTS')); } catch (err) { failed('ZERO-OUTPUTS')(err); }
+      try { Promise.resolve(bp.stopSustainedOutputs(where)).catch(failed('ZERO-OUTPUTS')); } catch (err) { failed('ZERO-OUTPUTS')(err); }
     }
     if (typeof bp.stopAll === 'function') {
-      try { Promise.resolve(bp.stopAll()).catch(failed('STOP-ALL')); } catch (err) { failed('STOP-ALL')(err); }
+      try { Promise.resolve(bp.stopAll(where)).catch(failed('STOP-ALL')); } catch (err) { failed('STOP-ALL')(err); }
     }
   }
 
@@ -414,7 +417,7 @@ export class ButtplugSync {
   stopTestOutput() {
     if (this.isDriving()) return;
     if (this.buttplug?.stopAll) {
-      Promise.resolve(this.buttplug.stopAll()).catch((err) => {
+      Promise.resolve(this.buttplug.stopAll('a test ended')).catch((err) => {
         console.error(
           `[ButtplugSync] STOP-ALL FAILED after test — devices may still be running: ${err?.message || err}`,
         );
@@ -580,7 +583,7 @@ export class ButtplugSync {
     this._sourceChangeAt = performance.now();
 
     this._stopScheduler();
-    this.buttplug.stopAll();
+    this.buttplug.stopAll('the video changed');
     this._lastSentPos = -1;
     this._lastVibSentIntensity = -1;
     this._resetIndex();
@@ -699,7 +702,7 @@ export class ButtplugSync {
       console.error(`[ButtplugSync] stall stop FAILED — outputs may still be running: ${err?.message || err}`);
     };
     try {
-      Promise.resolve(this.buttplug.stopSustainedOutputs()).catch(failed);
+      Promise.resolve(this.buttplug.stopSustainedOutputs(`picture stopped: ${reason}`)).catch(failed);
     } catch (err) {
       failed(err);
     }

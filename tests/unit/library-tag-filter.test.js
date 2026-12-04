@@ -24,7 +24,7 @@ import { describe, it, expect } from 'vitest';
 import fs from 'node:fs';
 import {
   applyTagFilter, buildLibraryTagIndex, LibraryTagIndex, emptyTagFilter, tagFilterActive,
-  facetRows, SOURCE_FACET, TAG_DATA_KEYS,
+  facetRows, SOURCE_FACET, TAG_DATA_KEYS, tagFilterMode,
 } from '../../renderer/js/library-tag-filter.js';
 import { effectiveTags, compileTagRules } from '../../renderer/js/video-tags.js';
 import { stashTagRuleSet } from '../../renderer/js/stash-tags.js';
@@ -92,7 +92,7 @@ describe('the index (path -> effective tags) for the library', () => {
     const { counts, sourceCounts, suggestions } = indexOf();
     expect(counts.get('content:pov')).toMatchObject({ facet: 'content', count: 2 });
     expect(counts.get('device:the-handy').count).toBe(2);
-    expect(sourceCounts).toEqual({ eroscripts: 1, stash: 0, funscript: 1, user: 2 });
+    expect(sourceCounts).toEqual({ eroscripts: 1, stash: 0, funscript: 1, user: 2, folder: 0 });
     expect(suggestions.map((s) => s.key).sort()).toEqual([...counts.keys()].sort());
   });
 
@@ -160,21 +160,46 @@ describe('applyTagFilter: every ticked tag (Dave 2026-11-22), the length buckets
     expect(tagFilterActive({ ...emptyTagFilter(), exclude: ['content:pov'] })).toBe(true);
   });
 
-  it('Category is one more facet: OR inside, AND with the tags', () => {
+  // Forum #486 (Dave 2026-12-04: "All / Any", All the default): every pick of
+  // the section counts, Category and Tags from included. Before, two picked
+  // categories (or sources) meant either.
+  it('Category: All needs every picked category (and the tags), Any one of the picks', () => {
     const cats = { [A]: ['c1'], [B]: ['c2'], [D]: ['c1', 'c2'] };
     const categoriesOf = (p) => cats[p] || [];
     expect(run({ categories: ['c1'] }, { categoriesOf })).toEqual([A, D]);
-    expect(run({ categories: ['c1', 'c2'] }, { categoriesOf })).toEqual([A, B, D]);
-    expect(run({ categories: ['c1', 'c2'], include: ['content:pov'] }, { categoriesOf })).toEqual([A, B]);
+    expect(run({ categories: ['c1', 'c2'] }, { categoriesOf })).toEqual([D]);
+    expect(run({ categories: ['c1'], include: ['content:pov'] }, { categoriesOf })).toEqual([A]);
+    expect(run({ categories: ['c1', 'c2'], mode: 'any' }, { categoriesOf })).toEqual([A, B, D]);
+    // Any: a picked category OR a picked tag (C has neither).
+    expect(run({ categories: ['c2'], include: ['content:pov'], mode: 'any' }, { categoriesOf })).toEqual([A, B, D]);
     // No reader: nothing is in a category.
     expect(run({ categories: ['c1'] })).toEqual([]);
+    expect(run({ categories: ['c1'], mode: 'any' })).toEqual([]);
   });
 
-  it('"Tags from" is one more facet: a video with a tag from that source', () => {
+  it('"Tags from": All needs tags from every picked source, Any from one', () => {
     expect(run({ sources: ['funscript'] })).toEqual([B]);
-    expect(run({ sources: ['funscript', 'eroscripts'] })).toEqual([A, B]);
+    expect(run({ sources: ['user', 'eroscripts'] })).toEqual([A]);
+    expect(run({ sources: ['funscript', 'eroscripts'] })).toEqual([]);
+    expect(run({ sources: ['funscript', 'eroscripts'], mode: 'any' })).toEqual([A, B]);
     expect(run({ sources: ['user'], include: ['device:the-handy'] })).toEqual([A, C]);
-    expect(SOURCE_FACET).toEqual(['eroscripts', 'stash', 'funscript', 'user']);
+    expect(SOURCE_FACET).toEqual(['eroscripts', 'stash', 'funscript', 'user', 'folder']);
+  });
+
+  it('Any: one picked tag is enough; an excluded tag still drops the video', () => {
+    expect(run({ include: ['content:pov', 'content:cosplay'] })).toEqual([]);
+    expect(run({ include: ['content:pov', 'content:cosplay'], mode: 'any' })).toEqual([A, B, C]);
+    expect(run({ include: ['content:pov', 'content:cosplay'], exclude: ['content:cosplay'], mode: 'any' })).toEqual([A, B]);
+    expect(run({ exclude: ['content:pov'], mode: 'any' })).toEqual([C, D]);
+  });
+
+  it('the mode alone narrows nothing; an unknown mode is All', () => {
+    expect(tagFilterActive({ ...emptyTagFilter(), mode: 'any' })).toBe(false);
+    expect(run({ mode: 'any' })).toEqual([A, B, C, D]);
+    expect(tagFilterMode({ mode: 'bogus' })).toBe('all');
+    expect(tagFilterMode(null)).toBe('all');
+    expect(emptyTagFilter().mode).toBe('all');
+    expect(run({ categories: ['c1', 'c2'], mode: 'bogus' }, { categoriesOf: (p) => ({ [D]: ['c1', 'c2'], [A]: ['c1'] }[p] || []) })).toEqual([D]);
   });
 
   it('a tag hidden on a video no longer matches it (filter reads the index, hides applied)', () => {
@@ -291,7 +316,8 @@ describe('LibraryTagIndex: one memoised index', () => {
 
   it('reads exactly the stored keys it says it reads', () => {
     // sn-tags (2026-11-19): `stash.useTagRules`, Stash's tag aliases and sub-tags.
-    expect(TAG_DATA_KEYS).toEqual(['library.userTags', 'library.hiddenTags', 'library.scriptTags', 'library.tagSettings', 'stash.enabled', 'stash.useTagRules']);
+    // Forum #486: the folder-name switches and the source folders they read.
+    expect(TAG_DATA_KEYS).toEqual(['library.userTags', 'library.hiddenTags', 'library.scriptTags', 'library.tagSettings', 'stash.enabled', 'stash.useTagRules', 'library.folderTags', 'library.sources']);
   });
 
   it('a settings object that throws, or none: an empty index, nothing thrown', () => {

@@ -10,7 +10,11 @@
 
 import { sameNameScriptPath } from './script-tags.js';
 
-export const SORTS = Object.freeze(['newest', 'top-weekly', 'top-monthly', 'top-yearly', 'top-all']);
+// Newest: threads by when they were started. Latest (Dave, 2026-11-29: "only
+// shows posts that are new not ones that have moved up ... like on eroscripts
+// actual feed"): the forum's own Latest, by the last reply, so an old thread
+// with a new reply comes back to the top.
+export const SORTS = Object.freeze(['latest', 'newest', 'top-weekly', 'top-monthly', 'top-yearly', 'top-all']);
 export const VIDEO_FILTERS = Object.freeze({ any: null, vr: 'vr', flat: 'non-vr' });
 export const LENGTH_TAGS = Object.freeze(['len-0-2', 'len-2-5', 'len-5-10', 'len-10-25', 'len-25-60', 'len-60-plus']);
 export const DEVICE_FILTERS = Object.freeze({ any: null, multi: 'multi-axis', handy: 'the-handy' });
@@ -30,14 +34,16 @@ function cleanTags(list, taken = []) {
   return out;
 }
 
+/** The tab's sort; Latest unless you chose another (Dave, 2026-11-29: "latest should be the default selection"). */
 export function normalizeSort(value) {
-  return SORTS.includes(value) ? value : 'newest';
+  return SORTS.includes(value) ? value : 'latest';
 }
 
-/** {sort: 'newest'|'top', period} for main's latest(). */
+/** {sort: 'newest'|'latest'|'top', period} for main's latest(). */
 export function sortParams(value) {
   const s = normalizeSort(value);
-  return s === 'newest' ? { sort: 'newest', period: 'all' } : { sort: 'top', period: s.slice(4) };
+  if (s === 'newest' || s === 'latest') return { sort: s, period: 'all' };
+  return { sort: 'top', period: s.slice(4) };
 }
 
 export function normalizeFilters(value) {
@@ -107,7 +113,9 @@ export function decorateQuery(query, { price = 'all', sort = 'newest', filters =
   const parts = [q];
   if (price === 'free') parts.push('#free-scripts');
   else if (price === 'paid') parts.push('#paid-scripts');
-  if (normalizeSort(sort) !== 'newest') parts.push('order:likes');
+  // Newest and Latest (the default) keep the forum's best match; Top asks for the most liked.
+  const s = normalizeSort(sort);
+  if (s !== 'newest' && s !== 'latest') parts.push('order:likes');
   const tags = filterTags(filters);
   if (tags.length) parts.push(`tags:${tags[0]}`);
   return parts.join(' ');

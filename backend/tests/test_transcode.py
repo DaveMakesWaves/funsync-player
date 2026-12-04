@@ -209,6 +209,109 @@ def test_real_mpeg4_part2_becomes_h264(monkeypatch, tmp_path):
     assert src.exists()  # the source is still there, untouched
 
 
+# --- colour information the scaler refuses (forum #486, manual test 2026-12-04)
+
+class ColourPopen(FakePopen):
+    """FakePopen whose stderr says the scaler refused the colour information."""
+
+    def __init__(self, args, lines, code=0, **kw):
+        super().__init__(args, lines, code=code, **kw)
+        if code:
+            self.stderr = iter([
+                "[swscaler @ 0x1] Unsupported input (Error number -129 occurred): "
+                "fmt:yuv444p csp:unknown prim:reserved trc:unknown -> fmt:yuv420p",
+                "Conversion failed!",
+            ])
+
+
+class TestTranscodeColourRetry:
+    def test_a_colour_refusal_runs_once_more_as_bt709(self, cache, monkeypatch):
+        calls = []
+
+        def popen(args, **kw):
+            calls.append(list(args))
+            first = len(calls) == 1
+            return (ColourPopen if first else FakePopen)(args, ["out_time_us=1"], code=1 if first else 0)
+
+        monkeypatch.setattr(f.subprocess, "Popen", popen)
+        view = f.transcode_start(str(cache))
+        s = _wait_done(view["job"])
+        assert s["state"] == "done", s
+        assert len(calls) == 2
+        assert "-colorspace" not in calls[0]
+        retry = calls[1]
+        assert retry[retry.index("-colorspace") + 1] == "bt709"
+        assert retry.index("-colorspace") < retry.index("-i")
+        assert retry[retry.index("-vf") + 1].startswith("setparams=color_primaries=bt709")
+        assert retry[-1] == calls[0][-1]  # the same part file
+        assert os.path.getsize(s["path"]) > 0
+
+    def test_other_failures_are_not_retried(self, cache, monkeypatch):
+        calls = []
+
+        def popen(args, **kw):
+            calls.append(args)
+            return FakePopen(args, ["out_time_us=1"], code=1)
+
+        monkeypatch.setattr(f.subprocess, "Popen", popen)
+        s = _wait_done(f.transcode_start(str(cache))["job"])
+        assert s["state"] == "error"
+        assert len(calls) == 1
+
+    def test_a_cancel_is_not_retried(self, cache, monkeypatch):
+        import threading
+        hold = threading.Event()
+        calls = []
+
+        def popen(args, **kw):
+            calls.append(args)
+            p = ColourPopen(args, ["out_time_us=1"], code=1, hold=hold)
+            return p
+
+        monkeypatch.setattr(f.subprocess, "Popen", popen)
+        view = f.transcode_start(str(cache))
+        f.transcode_cancel(view["job"])
+        hold.set()
+        s = _wait_done(view["job"])
+        assert s["state"] == "cancelled"
+        assert len(calls) == 1
+        out = f.transcode_out_path(str(cache))
+        assert not os.path.exists(out[: -len(".mp4")] + ".part.mp4")
+
+
+def test_real_reserved_colour_clip_converts(monkeypatch, tmp_path):
+    """The real ffmpeg: a clip whose MP4 `colr` box says reserved primaries
+    failed Convert to play ("Unsupported input ... prim:reserved"); the retry
+    makes an H.264 4:2:0 copy."""
+    monkeypatch.setattr(f, "tempfile", type("T", (), {"gettempdir": staticmethod(lambda: str(tmp_path))}))
+    monkeypatch.setattr(f, "_transcode_jobs", {})
+    monkeypatch.setattr(f, "_h264_encoder_probe", [])
+    if not (os.path.isabs(f.FFMPEG) and os.path.exists(f.FFMPEG)) and not shutil.which(f.FFMPEG):
+        pytest.skip("ffmpeg not available")
+    if f._h264_encoder() is None:
+        pytest.skip("this ffmpeg has no H.264 encoder")
+    plain = tmp_path / "plain.mp4"
+    made = subprocess.run(
+        [f.FFMPEG, "-nostdin", "-y", "-loglevel", "error", "-f", "lavfi", "-i", "testsrc2=size=320x240:rate=30",
+         "-t", "2", "-c:v", "libx264", "-pix_fmt", "yuv444p", str(plain)], capture_output=True)
+    if made.returncode != 0:
+        pytest.skip("this ffmpeg cannot make the clip")
+    src = tmp_path / "reserved.mp4"
+    subprocess.run(
+        [f.FFMPEG, "-nostdin", "-y", "-loglevel", "error", "-i", str(plain), "-c", "copy",
+         "-color_primaries", "3", "-movflags", "+write_colr", str(src)], check=True, capture_output=True)
+    plain_run = subprocess.run(f.transcode_args(str(src), str(tmp_path / "p.part.mp4"), f._h264_encoder(), None),
+                               capture_output=True, text=True, encoding="utf-8", errors="replace")
+    assert plain_run.returncode != 0 and f._is_colour_error(plain_run.stderr), "the reproduction no longer fails"
+    view = f.transcode_start(str(src))
+    s = _wait_done(view["job"], timeout=60)
+    assert s["state"] == "done", s
+    probe = subprocess.run(
+        [f.FFPROBE, "-v", "error", "-select_streams", "v:0", "-show_entries", "stream=codec_name,pix_fmt",
+         "-of", "csv=p=0", s["path"]], capture_output=True, text=True)
+    assert probe.stdout.strip().split(",")[:2] == ["h264", "yuv420p"]
+
+
 # --- where the copies live (Dave: "yes move them to the data folder") --------
 
 def test_copies_go_to_the_data_folder_when_set(monkeypatch, tmp_path):

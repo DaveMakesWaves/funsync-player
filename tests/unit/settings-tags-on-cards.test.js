@@ -109,3 +109,86 @@ describe('the Tags on library cards box', () => {
     expect(m[1]).toBe('false');
   });
 });
+
+// Forum #486 (Dave 2026-12-04: "Both, two switches"): tags from folder names.
+describe('the two Tags from folder names boxes', () => {
+  function boxes(settings) {
+    const tab = new SettingsPanel({ settings, onLibraryDisplayChanged: () => {} })._buildAppearanceTab();
+    document.body.appendChild(tab);
+    return { brackets: tab.querySelector('#sp-folder-tags-brackets'), whole: tab.querySelector('#sp-folder-tags-whole') };
+  }
+
+  it('fresh install: both unticked, labelled, with hints, in the Library group; the store default is both off', async () => {
+    const { brackets, whole } = boxes(await boot(null));
+    for (const [box, label, hint] of [
+      [brackets, 'folderTagsBracketsLabel', 'folderTagsBracketsHint'],
+      [whole, 'folderTagsWholeLabel', 'folderTagsWholeHint'],
+    ]) {
+      expect(box.checked).toBe(false);
+      expect(box.closest('#sp-sec-library')).not.toBeNull();
+      expect(document.querySelector(`label[for="${box.id}"]`).textContent).toBe(EN.settingsPanel.appearance[label]);
+      expect(document.getElementById(box.getAttribute('aria-describedby')).textContent).toBe(EN.settingsPanel.appearance[hint]);
+    }
+    expect(store.DEFAULTS.settings.library.folderTags).toEqual({ brackets: false, folders: false });
+  });
+
+  it('each box writes its own switch and keeps the other', async () => {
+    const settings = await boot(null);
+    const { brackets, whole } = boxes(settings);
+    brackets.checked = true;
+    brackets.dispatchEvent(new Event('change'));
+    expect(store.getSetting('library.folderTags')).toEqual({ brackets: true, folders: false });
+    whole.checked = true;
+    whole.dispatchEvent(new Event('change'));
+    expect(store.getSetting('library.folderTags')).toEqual({ brackets: true, folders: true });
+    brackets.checked = false;
+    brackets.dispatchEvent(new Event('change'));
+    expect(settings.get('library.folderTags')).toEqual({ brackets: false, folders: true });
+  });
+
+  it('stored switches show ticked', async () => {
+    const { brackets, whole } = boxes(await boot({ settings: { library: { folderTags: { brackets: false, folders: true } } } }));
+    expect(brackets.checked).toBe(false);
+    expect(whole.checked).toBe(true);
+  });
+});
+
+// Forum #486 (Dave 2026-12-04: "Opt-in setting"): search also finds tags.
+describe('the Search also finds tags box', () => {
+  it('off by default, labelled, with its hint; ticking writes library.searchTags', async () => {
+    const settings = await boot(null);
+    const tab = new SettingsPanel({ settings, onLibraryDisplayChanged: () => {} })._buildAppearanceTab();
+    document.body.appendChild(tab);
+    const box = tab.querySelector('#sp-search-tags');
+    expect(box.checked).toBe(false);
+    expect(box.closest('#sp-sec-library')).not.toBeNull();
+    expect(document.querySelector('label[for="sp-search-tags"]').textContent).toBe(EN.settingsPanel.appearance.searchTagsLabel);
+    expect(document.getElementById(box.getAttribute('aria-describedby')).textContent).toBe(EN.settingsPanel.appearance.searchTagsHint);
+    expect(store.DEFAULTS.settings.library.searchTags).toBe(false);
+    box.checked = true;
+    box.dispatchEvent(new Event('change'));
+    expect(store.getSetting('library.searchTags')).toBe(true);
+    box.checked = false;
+    box.dispatchEvent(new Event('change'));
+    expect(store.getSetting('library.searchTags')).toBe(false);
+  });
+});
+
+// Forum #486: the tag manager from Settings.
+describe('the Manage tags row', () => {
+  it('opens the tag manager through the app; without that hook the row is hidden', async () => {
+    const settings = await boot(null);
+    const onManageTags = vi.fn();
+    const tab = new SettingsPanel({ settings, onLibraryDisplayChanged: () => {}, onManageTags })._buildAppearanceTab();
+    document.body.appendChild(tab);
+    const btn = tab.querySelector('#sp-manage-tags');
+    expect(btn.textContent).toBe(EN.library.tagManagerButton);
+    expect(btn.closest('#sp-sec-library')).not.toBeNull();
+    btn.click();
+    expect(onManageTags).toHaveBeenCalledTimes(1);
+    document.body.innerHTML = '';
+    const bare = new SettingsPanel({ settings, onLibraryDisplayChanged: () => {} })._buildAppearanceTab();
+    document.body.appendChild(bare);
+    expect(bare.querySelector('#sp-manage-tags').closest('.settings-panel__field').hidden).toBe(true);
+  });
+});

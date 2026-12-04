@@ -13,6 +13,7 @@
   <link rel="apple-touch-icon" href="./icons/icon-256.png">
   <link rel="stylesheet" href="./style.css">
   <link rel="stylesheet" href="./polish.css"><!-- 2026-11-23 polish; delete this line to revert -->
+  <link rel="stylesheet" href="./holiday.css"><!-- the desktop's Holiday style; nothing outside it -->
 </head>
 <body>
   <div id="app">
@@ -24,7 +25,7 @@
     <header class="header">
       <button class="header__back icon-btn" id="backBtn" aria-label="Back" data-i18n-aria-label="webRemote.header.back" hidden></button>
       <div class="header__titleblock">
-        <h1 class="header__title" id="title"><span class="brand-accent">Fun</span>Sync</h1>
+        <h1 class="header__title header__title--logo" id="title"><span class="header__logo" role="img" aria-label="FunSync"></span></h1>
         <nav class="breadcrumb" id="breadcrumb" aria-label="Location" data-i18n-aria-label="webRemote.header.locationAria" hidden></nav>
       </div>
       <span class="header__count" id="count" aria-live="polite"></span>
@@ -149,6 +150,11 @@
                across launches. -->
           <section class="sheet__group sheet__group--tags" id="tagFilterGroup" aria-labelledby="tagFilterTitle" hidden>
             <h3 class="sheet__group-title" id="tagFilterTitle" data-i18n="webRemote.filterSheet.tagsHeader">Tags</h3>
+            <!-- All / Any (forum #486; Dave 2026-12-04), as on the desktop. Session-only. -->
+            <div class="sheet__options sheet__options--tag-mode" role="radiogroup" aria-label="Show videos with" data-i18n-aria-label="webRemote.filterSheet.tagModeAria" data-filter="tagMode">
+              <label class="sheet__option"><input type="radio" name="tagMode" value="all"><span data-i18n="webRemote.filterSheet.tagModeAll">All of these</span></label>
+              <label class="sheet__option"><input type="radio" name="tagMode" value="any"><span data-i18n="webRemote.filterSheet.tagModeAny">Any of these</span></label>
+            </div>
             <div class="sheet__tag-find" id="tagFilterFindRow" hidden>
               <input type="search" id="tagFilterFind" class="sheet__tag-find-input" autocomplete="off" enterkeyhint="search"
                      placeholder="Find a tag…" data-i18n-placeholder="webRemote.filterSheet.tagsFindPlaceholder"
@@ -174,14 +180,15 @@
         <div class="sheet__body">
           <div class="sheet__options sheet__options--single" role="radiogroup" aria-label="Sort" data-i18n-aria-label="webRemote.sortSheet.aria" data-filter="sort">
             <!-- Five FIELDS; direction lives on each row and flips when the
-                 already-selected row is tapped again. Labels are filled by
-                 app.js (they change with direction), so no data-i18n here.
-                 Matches the desktop picker. -->
-            <label class="sheet__option sheet__option--sort"><input type="radio" name="sort" value="name"><span class="sheet__option-label"></span><span class="sheet__option-arrow" aria-hidden="true"></span></label>
-            <label class="sheet__option sheet__option--sort"><input type="radio" name="sort" value="dateAdded"><span class="sheet__option-label"></span><span class="sheet__option-arrow" aria-hidden="true"></span></label>
-            <label class="sheet__option sheet__option--sort"><input type="radio" name="sort" value="duration"><span class="sheet__option-label"></span><span class="sheet__option-arrow" aria-hidden="true"></span></label>
-            <label class="sheet__option sheet__option--sort"><input type="radio" name="sort" value="avgSpeed"><span class="sheet__option-label"></span><span class="sheet__option-arrow" aria-hidden="true"></span></label>
-            <label class="sheet__option sheet__option--sort"><input type="radio" name="sort" value="maxSpeed"><span class="sheet__option-label"></span><span class="sheet__option-arrow" aria-hidden="true"></span></label>
+                 already-selected row is tapped again. The arrow button is
+                 the row's other direction in one tap (forum #477). Labels
+                 are filled by app.js (they change with direction), so no
+                 data-i18n here. Matches the desktop picker. -->
+            <label class="sheet__option sheet__option--sort"><input type="radio" name="sort" value="name"><span class="sheet__option-label"></span><button type="button" class="sheet__option-arrow"></button></label>
+            <label class="sheet__option sheet__option--sort"><input type="radio" name="sort" value="dateAdded"><span class="sheet__option-label"></span><button type="button" class="sheet__option-arrow"></button></label>
+            <label class="sheet__option sheet__option--sort"><input type="radio" name="sort" value="duration"><span class="sheet__option-label"></span><button type="button" class="sheet__option-arrow"></button></label>
+            <label class="sheet__option sheet__option--sort"><input type="radio" name="sort" value="avgSpeed"><span class="sheet__option-label"></span><button type="button" class="sheet__option-arrow"></button></label>
+            <label class="sheet__option sheet__option--sort"><input type="radio" name="sort" value="maxSpeed"><span class="sheet__option-label"></span><button type="button" class="sheet__option-arrow"></button></label>
           </div>
         </div>
       </div>

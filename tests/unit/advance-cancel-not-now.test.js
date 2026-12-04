@@ -55,6 +55,8 @@ const LIFTED = [
   '_reshuffleContextForWrap', '_contextIndexOfNext', '_wrapOrder', '_playAllOrder', '_scriptKeyOf',
   '_withShuffledStart', '_isUpNextPlayable', '_isUnderEnabledSource', '_queuedFileOnDisk',
   '_maybePushCurrentToHistory', '_persistUserQueue', '_autoplayOnAdvance', '_onPopoutVideoEnded',
+  // The pop-out's end also asks Up Next's "Close the player" (lr_x3 #464; off here).
+  '_closePlayerAtEnd',
   '_playPrev', '_playNext', '_stepPlayContext', '_playlistIdOf', '_isPlaylistContext',
   // The load path they run through, real
   '_playFromLibrary', '_loadPlayContent', '_loadQueueItemContent',
@@ -111,6 +113,7 @@ const fakeEls = new Map();
 
 beforeAll(() => {
   Lifted = liftAppClass(LIFTED, {
+    CLOSE_AT_END_MS: 1200,
     document: {
       documentElement: { dataset: { theme: 'dark', style: 'classic' } },
       // One stand-in per id, kept per test, so a test can read what the
