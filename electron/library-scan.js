@@ -69,6 +69,51 @@ const AXIS_SUFFIXES = new Set([
 ]);
 
 /**
+ * How many directory listings the walk keeps in flight at once.
+ *
+ * The walk used to await one `readdir` before starting the next, so its cost
+ * was (number of folders) x (one round trip). That is nothing on a local SSD
+ * and minutes on a NAS, an SMB share or a spun-down HDD: a library of 10,000
+ * folders at 50 ms a listing is over eight minutes before a single video can
+ * be shown. Listings are independent, so they now overlap. libuv's thread
+ * pool is the real cap (main.js raises it from 4); this bound only keeps the
+ * queue of pending work from growing without limit on a huge tree.
+ */
+const WALK_CONCURRENCY = 32;
+
+/**
+ * Run `task` over `items` with at most `limit` running at once. Results are
+ * returned in input order. `task` must not throw synchronously into the pool:
+ * it is wrapped so a sync throw becomes a rejection like any other.
+ */
+async function mapLimit(items, limit, task) {
+  const results = new Array(items.length);
+  // Same clamp as walkSource: a bad limit (0, NaN, negative) means 1, never
+  // "run nothing" (that returned a holey array without calling `task`).
+  const n = limit === Infinity
+    ? items.length
+    : Math.max(1, Math.floor(Number(limit)) || 1);
+  let next = 0;
+  // Once one task rejects, the call has failed: no worker starts another.
+  let failed = false;
+  const worker = async () => {
+    while (!failed && next < items.length) {
+      const i = next++;
+      try {
+        results[i] = await Promise.resolve().then(() => task(items[i], i));
+      } catch (err) {
+        failed = true;
+        throw err;
+      }
+    }
+  };
+  const workers = [];
+  for (let w = 0; w < Math.min(n, items.length); w++) workers.push(worker());
+  await Promise.all(workers);
+  return results;
+}
+
+/**
  * List every entry under one source folder, reading one directory at a time.
  *
  * This replaced a single `readdir(root, { recursive: true })`. Node rejects
@@ -77,10 +122,16 @@ const AXIS_SUFFIXES = new Set([
  * as failed: no videos at all, and a "Source unavailable" toast for a folder
  * that was plainly there (forum #360, app test V04).
  *
- * The order is the same as Node's recursive readdir (it reads each
- * subdirectory as it meets it and pops them off a stack), so a tree with no
- * unreadable folders lists exactly as before, and first-match-wins pairing
- * picks the same scripts.
+ * Two phases:
+ *   1. List every folder, up to `concurrency` listings in flight at once
+ *      (see WALK_CONCURRENCY for why this matters on network storage).
+ *   2. Assemble the entries from those listings with the exact stack walk
+ *      this function always did.
+ *
+ * Because phase 2 is the original algorithm run over the same listings, the
+ * order is the same as Node's recursive readdir and as before this change, so
+ * first-match-wins pairing picks the same scripts. Phase 1's completion order
+ * cannot leak into the result.
  *
  * Throws only when the ROOT cannot be read. That is the source failing, and
  * the caller reports it in `failedPaths`. A subfolder that cannot be read is
@@ -89,13 +140,65 @@ const AXIS_SUFFIXES = new Set([
  * @param {string} root
  * @param {object} [opts]
  * @param {Function} [opts.readdir]  fs.promises.readdir; injectable for tests
+ * @param {number} [opts.concurrency]  listings in flight at once
  * @returns {Promise<{entries: import('fs').Dirent[], skipped: Array<{path: string, code: string}>}>}
  */
-async function walkSource(root, { readdir = fs.promises.readdir } = {}) {
+async function walkSource(root, { readdir = fs.promises.readdir, concurrency = WALK_CONCURRENCY } = {}) {
   const opts = { withFileTypes: true };
+  const rootDirents = await readdir(root, opts);
+
+  // Phase 1: every listing, overlapped. dir -> { dirents } | { error }.
+  const listings = new Map();
+  const subdirsOf = (dir, dirents) => {
+    const subs = [];
+    for (const dirent of dirents) {
+      if (!dirent.isDirectory()) continue;
+      if (SKIP_DIR_NAMES.has(dirent.name.toLowerCase())) continue;
+      subs.push(path.join(dir, dirent.name));
+    }
+    return subs;
+  };
+  // Infinity means unbounded (`Infinity | 0` is 0, which would mean serial).
+  const limit = concurrency === Infinity
+    ? Number.MAX_SAFE_INTEGER
+    : Math.max(1, Math.floor(Number(concurrency)) || 1);
+  await new Promise((resolve, reject) => {
+    const queue = subdirsOf(root, rootDirents);
+    let active = 0;
+    // A throw while handling a listing (a malformed result, a dirent whose
+    // isDirectory() throws) must end the walk as an error, like the
+    // sequential walk did. Without the catch/finally below the chain skipped
+    // the `active--`, and the walk never settled: a scan that hung forever.
+    let failure = null;
+    const pump = () => {
+      while (failure === null && active < limit && queue.length > 0) {
+        const dir = queue.pop();
+        active++;
+        Promise.resolve()
+          .then(() => readdir(dir, opts))
+          .then(
+            (dirents) => {
+              const subs = subdirsOf(dir, dirents);
+              listings.set(dir, { dirents });
+              for (const sub of subs) queue.push(sub);
+            },
+            (error) => { listings.set(dir, { error }); },
+          )
+          .catch((err) => { if (failure === null) failure = err; })
+          .finally(() => { active--; pump(); });
+      }
+      if (active === 0 && (queue.length === 0 || failure !== null)) {
+        if (failure !== null) reject(failure);
+        else resolve();
+      }
+    };
+    pump();
+  });
+
+  // Phase 2: the original stack walk, reading listings instead of awaiting.
   const entries = [];
   const skipped = [];
-  const stack = [[root, await readdir(root, opts)]];
+  const stack = [[root, rootDirents]];
   while (stack.length > 0) {
     const [dir, dirents] = stack.pop();
     for (const dirent of dirents) {
@@ -103,10 +206,12 @@ async function walkSource(root, { readdir = fs.promises.readdir } = {}) {
       if (!dirent.isDirectory()) continue;
       if (SKIP_DIR_NAMES.has(dirent.name.toLowerCase())) continue;
       const sub = path.join(dir, dirent.name);
-      try {
-        stack.push([sub, await readdir(sub, opts)]);
-      } catch (err) {
-        skipped.push({ path: sub, code: err.code || err.message });
+      const listing = listings.get(sub);
+      if (listing && listing.dirents) {
+        stack.push([sub, listing.dirents]);
+      } else {
+        const err = listing ? listing.error : null;
+        skipped.push({ path: sub, code: (err && (err.code || err.message)) || 'EUNKNOWN' });
       }
     }
   }
@@ -171,16 +276,22 @@ async function rootListable(dirPath, { timeoutMs = 800, opendir = fs.promises.op
  * @param {boolean} [opts.folderScriptsAsVariants]  Settings > Library "One-video
  *   folders" (`library.folderScriptsAsVariants`, FT-102): a folder holding
  *   exactly one video offers every script in it as a variant of that video
+ * @param {boolean} [opts.withStats=true]  false skips the per-video stat pass:
+ *   every video comes back with `dateAdded: 0` and `size: null` (unknown), and
+ *   the caller fills them later with `statVideos`. On a network share that
+ *   pass was a minute of a cold scan (10.6k videos at ~5.5 ms each on SMB,
+ *   whatever the thread-pool size), so the library shows the list without it.
  * @returns {Promise<{videos, unmatchedFunscripts, unmatchedSubtitles, allFunscripts, failedPaths, skippedPaths}>}
  */
-async function scanLibrary(dirPathOrPaths, sourceMap, { log = console, readdir, folderScriptsAsVariants = false, probeTransportStream = isTransportStream } = {}) {
+async function scanLibrary(dirPathOrPaths, sourceMap, { log = console, readdir, folderScriptsAsVariants = false, probeTransportStream = isTransportStream, withStats = true } = {}) {
   // Accept a single path or array of paths (multi-source)
   // sourceMap: optional { path: sourceName } mapping for VR content server grouping
   const dirPaths = Array.isArray(dirPathOrPaths) ? dirPathOrPaths : [dirPathOrPaths];
   const dirPath = dirPaths[0]; // for backward compat logging
   const _sourceMap = sourceMap || {};
   // Video and audio types: the main process's one list (media-extensions.js).
-  const VIDEO_EXTS = MEDIA_EXTS;
+  // A Set: looked up once or twice per entry, and a library is 100k+ entries.
+  const VIDEO_EXTS = new Set(MEDIA_EXTS);
   const FUNSCRIPT_EXT = '.funscript';
   const SUBTITLE_EXTS = ['.srt', '.vtt'];
   // AXIS_SUFFIXES: module level, the player's full set (FT-047).
@@ -250,12 +361,12 @@ async function scanLibrary(dirPathOrPaths, sourceMap, { log = console, readdir, 
   // A .ts file is a video only when it is an MPEG transport stream: a
   // TypeScript source in a library folder must not become a "video"
   // (2026-11-26, when the older formats joined the list).
+  // Each probe is an open + 189-byte read; on network storage that is a round
+  // trip or two, so they overlap like the walk's listings do.
   const tsEntries = entries.filter((e) => e.isFile?.() && path.extname(e.name).toLowerCase() === '.ts');
   if (tsEntries.length > 0) {
-    const notVideo = new Set();
-    for (const e of tsEntries) {
-      if (!(await probeTransportStream(entryPath(e)))) notVideo.add(e);
-    }
+    const isTs = await mapLimit(tsEntries, WALK_CONCURRENCY, (e) => probeTransportStream(entryPath(e)));
+    const notVideo = new Set(tsEntries.filter((_e, i) => !isTs[i]));
     if (notVideo.size > 0) entries = entries.filter((e) => !notVideo.has(e));
   }
 
@@ -280,7 +391,7 @@ async function scanLibrary(dirPathOrPaths, sourceMap, { log = console, readdir, 
   for (const entry of entries) {
     if (!entry.isFile()) continue;
     const vext = path.extname(entry.name).toLowerCase();
-    if (!VIDEO_EXTS.includes(vext)) continue;
+    if (!VIDEO_EXTS.has(vext)) continue;
     const vbase = normalizeName(path.basename(entry.name, vext));
     videoBaseLocal.add(entryDir(entry) + '\0' + vbase);
     videoBaseGlobal.add(vbase);
@@ -443,6 +554,21 @@ async function scanLibrary(dirPathOrPaths, sourceMap, { log = console, readdir, 
     else axisByBase.set(fs.videoBase, [fs]);
   }
 
+  // Non-axis funscripts grouped by video base, in `funscriptList` order. The
+  // variant passes below used to walk the WHOLE funscript list for every
+  // video (videos x scripts string compares, twice for a video with no local
+  // variant). Iterating a bucket in list order visits exactly the scripts the
+  // full walk's filter let through, in the same order, so the variants and
+  // their `_used` marks are unchanged.
+  const nonAxisByBase = new Map();
+  for (const fs of funscriptList) {
+    if (fs.isAxis) continue;
+    const bucket = nonAxisByBase.get(fs.videoBase);
+    if (bucket) bucket.push(fs);
+    else nonAxisByBase.set(fs.videoBase, [fs]);
+  }
+  const sourceEntries = Object.entries(_sourceMap);
+
   // Build video list with funscript + subtitle + variant pairing
   const videos = [];
   // The folder each video sits in, as the funscripts record theirs (the
@@ -454,7 +580,7 @@ async function scanLibrary(dirPathOrPaths, sourceMap, { log = console, readdir, 
   for (const entry of entries) {
     if (!entry.isFile()) continue;
     const ext = path.extname(entry.name).toLowerCase();
-    if (!VIDEO_EXTS.includes(ext)) continue;
+    if (!VIDEO_EXTS.has(ext)) continue;
 
     const baseName = normalizeName(path.basename(entry.name, ext));
     const dir = entryDir(entry);
@@ -472,18 +598,17 @@ async function scanLibrary(dirPathOrPaths, sourceMap, { log = console, readdir, 
 
     // Collect variants: same directory first, then global matches
     const variants = [];
-    const seenVariantPaths = new Set();
+    const sameBase = nonAxisByBase.get(baseName) || [];
     // Pass 1: same directory
-    for (const fs of funscriptList) {
-      if (fs.videoBase !== baseName || fs.isAxis || fs.dir !== dir) continue;
+    for (const fs of sameBase) {
+      if (fs.dir !== dir) continue;
       fs._used = true;
-      seenVariantPaths.add(fs.path);
       variants.push({ label: fs.variantLabel || 'Default', path: fs.path, name: fs.name });
     }
-    // Pass 2: global (other directories) — only if not already found locally
+    // Pass 2: global (other directories) — only if not already found locally.
+    // Pass 1 found nothing, so nothing is excluded as already seen.
     if (variants.length === 0) {
-      for (const fs of funscriptList) {
-        if (fs.videoBase !== baseName || fs.isAxis || seenVariantPaths.has(fs.path)) continue;
+      for (const fs of sameBase) {
         fs._used = true;
         variants.push({ label: fs.variantLabel || 'Default', path: fs.path, name: fs.name });
       }
@@ -510,7 +635,7 @@ async function scanLibrary(dirPathOrPaths, sourceMap, { log = console, readdir, 
     // Resolve source name from sourceMap (match longest prefix)
     const fullPath = entryPath(entry);
     let sourceName = '';
-    for (const [srcPath, srcName] of Object.entries(_sourceMap)) {
+    for (const [srcPath, srcName] of sourceEntries) {
       if (fullPath.startsWith(srcPath) && srcPath.length > sourceName.length) {
         sourceName = srcName;
       }
@@ -548,20 +673,12 @@ async function scanLibrary(dirPathOrPaths, sourceMap, { log = console, readdir, 
     videosPerDir.set(dir, (videosPerDir.get(dir) || 0) + 1);
   }
 
-  // Batched stat pass to fill `dateAdded` and `size`. Runs all stats in
-  // parallel (libuv's thread pool naturally caps concurrency). Typical cost
-  // for 1000 videos: ~10-50ms on SSD, ~100-500ms on HDD. Failures fall back
-  // to 0 which sorts to the "oldest" end of the list, and to an unknown size.
-  await Promise.all(videos.map(async (v) => {
-    try {
-      const st = await fs.promises.stat(v.path);
-      v.dateAdded = st.mtimeMs || 0;
-      v.size = Number.isSafeInteger(st.size) && st.size >= 0 ? st.size : null;
-    } catch {
-      v.dateAdded = 0;
-      v.size = null;
-    }
-  }));
+  // Stat pass to fill `dateAdded` and `size` (statVideos), unless the caller
+  // fills them itself afterwards (`withStats: false`).
+  if (withStats) {
+    const stats = await statVideos(videos.map((v) => v.path));
+    videos.forEach((v, i) => { v.dateAdded = stats[i].dateAdded; v.size = stats[i].size; });
+  }
 
   // Fuzzy match pass: pair unmatched videos with high-confidence funscript matches
   // Uses token overlap (Jaccard index) — same logic as renderer fuzzy-match.js
@@ -586,18 +703,54 @@ async function scanLibrary(dirPathOrPaths, sourceMap, { log = console, readdir, 
   // pair, this pass was 3.3 s of a 5.1 s scan of 1,547 videos and 2,463
   // scripts on Dave's library, synchronous in the main process (V82).
   const fsTokens = new Map();
-  for (const fs of funscriptList) {
-    if (!fs.isAxis) fsTokens.set(fs, new Set(fuzzyTokenize(path.basename(fs.name, '.funscript'))));
-  }
+  // Inverted index: token -> indices into funscriptList (ascending) of the
+  // non-axis scripts holding it. Each video was scored against EVERY script,
+  // videos x scripts set operations, the slowest pass left on a big library.
+  //
+  // Why the index loses nothing: a pair can only score FUZZY_MIN (98, i.e. a
+  // Jaccard of 0.975) if the script holds all but at most 2.5% of the video's
+  // n tokens. So of any (k + 1) of the video's tokens, with k >= 0.025 n, the
+  // script holds at least one. Taking k = floor(0.03 n) (a margin over 0.025
+  // for float rounding) and the k + 1 rarest tokens, the union of their
+  // postings contains every script that could reach FUZZY_MIN. Scripts
+  // outside it score below FUZZY_MIN, so they can neither win nor be listed
+  // as variants, and scanning candidates in list order keeps the original
+  // tie-break (the first best score wins).
+  const postings = new Map();
+  funscriptList.forEach((fs, idx) => {
+    if (fs.isAxis) return;
+    const tok = new Set(fuzzyTokenize(path.basename(fs.name, '.funscript')));
+    fsTokens.set(fs, tok);
+    for (const t of tok) {
+      const list = postings.get(t);
+      if (list) list.push(idx);
+      else postings.set(t, [idx]);
+    }
+  });
+  const fuzzyCandidates = (videoTok) => {
+    if (videoTok.size === 0) return [];
+    const lists = [];
+    for (const t of videoTok) lists.push(postings.get(t) || []);
+    lists.sort((a, b) => a.length - b.length);
+    const k = Math.floor(videoTok.size * 0.03);
+    if (k === 0) return lists[0];
+    const seen = new Set();
+    for (let i = 0; i <= k && i < lists.length; i++) for (const idx of lists[i]) seen.add(idx);
+    return [...seen].sort((a, b) => a - b);
+  };
 
+  await yieldTick();
   for (const video of videos) {
     if (video.hasFunscript) continue; // already matched
     const videoBase = path.basename(video.name, path.extname(video.name));
     const videoTok = new Set(fuzzyTokenize(videoBase));
+    const candidates = fuzzyCandidates(videoTok);
+    if (candidates.length === 0) continue;
     let bestFs = null;
     let bestScore = 0;
-    for (const fs of funscriptList) {
-      if (fs._used || fs.isAxis) continue;
+    for (const idx of candidates) {
+      const fs = funscriptList[idx];
+      if (fs._used) continue;
       const fsTok = fsTokens.get(fs);
       // Skipping a pair that cannot reach FUZZY_MIN never changes the
       // outcome: only a best score of FUZZY_MIN or more pairs anything.
@@ -614,8 +767,8 @@ async function scanLibrary(dirPathOrPaths, sourceMap, { log = console, readdir, 
       // Also collect variants for this fuzzy match
       const fuzzyVariants = [];
       const seenPaths = new Set();
-      for (const fs of funscriptList) {
-        if (fs.isAxis) continue;
+      for (const idx of candidates) {
+        const fs = funscriptList[idx];
         const fsTok = fsTokens.get(fs);
         const s = canReachMin(videoTok, fsTok) ? fuzzyScoreSets(videoTok, fsTok) : 0;
         if (s >= FUZZY_MIN && !seenPaths.has(fs.path)) {
@@ -754,4 +907,32 @@ async function scanLibrary(dirPathOrPaths, sourceMap, { log = console, readdir, 
   return { videos, unmatchedFunscripts, unmatchedSubtitles, allFunscripts, failedPaths, skippedPaths };
 }
 
-module.exports = { scanLibrary, walkSource, rootListable, yieldTick, AXIS_SUFFIXES };
+/**
+ * Each path's `dateAdded` (mtime in ms) and `size` (bytes), in input order.
+ * Runs all stats at once (libuv's thread pool caps the concurrency). Typical
+ * cost for 1000 videos: ~10-50ms on SSD, ~100-500ms on HDD, ~5 s on an SMB
+ * share. A failed stat gives `dateAdded: 0`, which sorts to the "oldest" end,
+ * and `size: null`, unknown, which the Stash trust check treats as trusted.
+ * Anything that is not a non-empty string gets the same failed answer.
+ *
+ * @param {string[]} paths
+ * @returns {Promise<Array<{dateAdded: number, size: number|null}>>}
+ */
+async function statVideos(paths, { stat = fs.promises.stat } = {}) {
+  const list = Array.isArray(paths) ? paths : [];
+  return Promise.all(list.map(async (p) => {
+    if (typeof p !== 'string' || p === '') return { dateAdded: 0, size: null };
+    try {
+      const st = await stat(p);
+      const mtime = Number(st.mtimeMs);
+      return {
+        dateAdded: Number.isFinite(mtime) && mtime > 0 ? mtime : 0,
+        size: Number.isSafeInteger(st.size) && st.size >= 0 ? st.size : null,
+      };
+    } catch {
+      return { dateAdded: 0, size: null };
+    }
+  }));
+}
+
+module.exports = { scanLibrary, statVideos, walkSource, rootListable, yieldTick, mapLimit, AXIS_SUFFIXES, WALK_CONCURRENCY };

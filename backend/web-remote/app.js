@@ -3572,7 +3572,7 @@ function buildPlayerControls(videoWrap, videoEl, video, opts = {}) {
     || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
   fsBtn.addEventListener('click', () => {
     if (!isIOS && videoWrap.requestFullscreen) {
-      if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
+      if (document.fullscreenElement === videoWrap) document.exitFullscreen().catch(() => {});
       else videoWrap.requestFullscreen().catch(() => {});
     } else {
       // Pseudo-fullscreen: fixed-position wrapper; custom controls survive.

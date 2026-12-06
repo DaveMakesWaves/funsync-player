@@ -321,6 +321,25 @@ describe('never on its own: the one start-up sync is asked only when its setting
     expect(main.calls.filter((n) => n === STASH_API.syncOnStart)).toHaveLength(1);
     expect(main.calls).not.toContain(STASH_API.sync);
   });
+
+  it('never on a painted snapshot, nor before the scan\'s sizes and dates land; then once', async () => {
+    await boot({ syncOnStart: true });
+    const syncs = () => main.calls.filter((n) => n === STASH_API.syncOnStart).length;
+    app.library._videosFromSnapshot = true;                 // last session's list
+    eventBus.emit('library:filtered', { count: 2 });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(syncs()).toBe(0);
+    app.library._videosFromSnapshot = false;                // the scan landed...
+    app.library._statsFill = { videos, done: new Promise(() => {}) };
+    eventBus.emit('library:filtered', { count: 2 });        // ...its sizes have not
+    await vi.advanceTimersByTimeAsync(0);
+    expect(syncs()).toBe(0);
+    app.library._statsFill = null;
+    eventBus.emit('library:stats', { count: 2 });
+    eventBus.emit('library:filtered', { count: 2 });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(syncs()).toBe(1);
+  });
 });
 
 describe('main\'s settings block lands in the renderer\'s settings', () => {
