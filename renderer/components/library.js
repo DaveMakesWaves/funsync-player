@@ -1235,9 +1235,11 @@ export class Library {
     const failedPaths = Array.isArray(result) ? [] : (result?.failedPaths || []);
     // The key that may save this list, set in the same step as the list. Only
     // a scan where every source listed: a snapshot missing a whole source
-    // would paint the library without it next time. Set any later and a save
-    // timer pending from before this scan could fire during the await below
-    // and store this (partial) list under the last scan's complete key.
+    // would paint the library without it next time. Set it after an await
+    // and a save timer pending from before this scan could fire in between
+    // and store this (partial) list under the last scan's complete key. (The
+    // await this guarded against, the failed-source toast, went in PR #14:
+    // nothing from the list swap to the association pass awaits now.)
     this._snapshotKeyForScan = failedPaths.length === 0
       ? snapshotKey({
         sources: activeSources,
