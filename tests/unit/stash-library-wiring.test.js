@@ -104,7 +104,8 @@ const flush = () => new Promise((r) => setTimeout(r, 0));
 const shown = () => [...container.querySelectorAll('.library__grid [data-video-path]')].map((el) => el.dataset.videoPath);
 const pop = () => container.querySelector('#library-filters-pop');
 const tagsSection = () => pop().querySelector('.library__picker-section--tags');
-const box = (key) => tagsSection().querySelector(`input[type="checkbox"][data-filter-key="${key}"]`);
+// "Tags from" is a dropdown since the v0.12.0 design review (Xai, 2026-12-04).
+const sourceOption = (value) => tagsSection().querySelector(`select[data-filter-select="source"] option[value="${value}"]`);
 const chip = (key) => [...container.querySelectorAll('#library-chips .filter-chip')].find((c) => c.dataset.filterKey === key);
 
 async function boot({ enabled = true, data = projection(1) } = {}) {
@@ -135,10 +136,11 @@ function openFilters() {
 }
 
 function tick(key) {
-  const b = box(key);
-  expect(b, `no row ${key}`).toBeTruthy();
-  b.checked = true;
-  b.dispatchEvent(new Event('change', { bubbles: true }));
+  const value = key.slice(key.indexOf(':') + 1);
+  expect(sourceOption(value), `no option ${key}`).toBeTruthy();
+  const sel = tagsSection().querySelector('select[data-filter-select="source"]');
+  sel.value = value;
+  sel.dispatchEvent(new Event('change', { bubbles: true }));
 }
 
 beforeEach(() => {
@@ -174,7 +176,7 @@ describe('"Tags from: Stash" in the Tags filter', () => {
   it('reads "Stash" (not the raw id), and filters to the videos with a Stash tag', async () => {
     await boot();
     openFilters();
-    const row = box('source:stash').closest('label');
+    const row = sourceOption('stash');
     expect(row.textContent).toContain('Stash');
     expect(row.textContent).not.toContain('stash');
     tick('source:stash');
@@ -207,7 +209,7 @@ describe('"Tags from: Stash" in the Tags filter', () => {
   it('Stash off from the start: no "Tags from: Stash" row at all', async () => {
     await boot({ enabled: false });
     openFilters();
-    expect(box('source:stash')).toBeNull();
+    expect(sourceOption('stash')).toBeNull();
     expect(sent(main, STASH_API.data)).toEqual([]);
   });
 });

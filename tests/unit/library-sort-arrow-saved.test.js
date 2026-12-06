@@ -9,8 +9,8 @@
  * or something around the arrow".
  *
  * The library keeps its sort across starts (the phone remote already kept
- * its own), and each row's arrow is a button for that field's other
- * direction, in one click.
+ * its own), and each row has both directions as buttons, so any order is
+ * one click.
  */
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 
@@ -48,17 +48,20 @@ function mountPicker(sortKey = 'name:asc', { tab = 'all', settings = makeSetting
 }
 
 const rowFor = (c, field) => c.querySelector(`.library__picker-item[data-value="${field}"]`);
-const arrowOf = (c, field) => rowFor(c, field).querySelector('.library__sort-arrow');
+const dirBtn = (c, field, dir) => rowFor(c, field).querySelector(`.library__sort-dir[data-dir="${dir}"]`);
 const labelOf = (c, field) => rowFor(c, field).querySelector('.library__picker-item-label').textContent;
 const click = (el) => el.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }));
 
-describe('the arrow: the other direction in one click', () => {
+// Both directions are buttons on every row, the row's current order pressed
+// (the v0.12.0 design review: one arrow meaning "the other way" read either
+// way round).
+describe('the arrows: any order in one click', () => {
   beforeEach(() => { document.body.innerHTML = ''; });
 
-  it('on another row it picks that field the other way round and closes the menu', () => {
+  it('on another row an arrow picks that field in that order and closes the menu', () => {
     const { lib, container } = mountPicker('name:asc');
     expect(labelOf(container, 'avgSpeed')).toBe('Avg Speed Fast-Slow');
-    click(arrowOf(container, 'avgSpeed'));
+    click(dirBtn(container, 'avgSpeed', 'asc'));
     expect(lib._sortKey).toBe('avgSpeed:asc');
     expect(labelOf(container, 'avgSpeed')).toBe('Avg Speed Slow-Fast');
     expect(rowFor(container, 'avgSpeed').querySelector('input').checked).toBe(true);
@@ -67,35 +70,45 @@ describe('the arrow: the other direction in one click', () => {
     expect(lib._applied).toBe(1);
   });
 
-  it('on the chosen row it flips it once and the menu stays open', () => {
+  it('on the chosen row they set its order and the menu stays open; its own order does nothing', () => {
     const { lib, container } = mountPicker('name:asc');
-    click(arrowOf(container, 'name'));
+    click(dirBtn(container, 'name', 'asc'));             // already A-Z
+    expect(lib._sortKey).toBe('name:asc');
+    expect(lib._applied).toBe(0);
+    click(dirBtn(container, 'name', 'desc'));
     expect(lib._sortKey).toBe('name:desc');
     expect(lib._closed).toBeUndefined();
-    click(arrowOf(container, 'name'));
+    click(dirBtn(container, 'name', 'asc'));
     expect(lib._sortKey).toBe('name:asc');
   });
 
-  it('is a boxed button that says what it does, and still shows the direction', () => {
+  it('two buttons per row, each named by its own order, the current one pressed', () => {
     const { container } = mountPicker('name:asc');
-    const arrow = arrowOf(container, 'avgSpeed');
-    expect(arrow.tagName).toBe('BUTTON');
-    expect(arrow.type).toBe('button');
-    expect(arrow.textContent).toBe('↓');
-    expect(arrow.getAttribute('aria-label')).toBe('Switch to Avg Speed Slow-Fast');
-    click(arrow);
-    expect(arrow.textContent).toBe('↑');
-    expect(arrow.getAttribute('aria-label')).toBe('Switch to Avg Speed Fast-Slow');
+    const up = dirBtn(container, 'avgSpeed', 'asc');
+    const down = dirBtn(container, 'avgSpeed', 'desc');
+    for (const b of [up, down]) {
+      expect(b.tagName).toBe('BUTTON');
+      expect(b.type).toBe('button');
+    }
+    expect([up.textContent, down.textContent]).toEqual(['↑', '↓']);
+    expect(up.getAttribute('aria-label')).toBe('Avg Speed Slow-Fast');
+    expect(down.getAttribute('aria-label')).toBe('Avg Speed Fast-Slow');
+    expect([up.getAttribute('aria-pressed'), down.getAttribute('aria-pressed')]).toEqual(['false', 'true']);
+    click(up);
+    expect([up.getAttribute('aria-pressed'), down.getAttribute('aria-pressed')]).toEqual(['true', 'false']);
+    expect(rowFor(container, 'avgSpeed').querySelectorAll('.library__sort-dir')).toHaveLength(2);
+    expect(container.querySelector('.library__sort-arrow')).toBeNull();   // the old single arrow is gone
   });
 
-  it('a row the filter turns off (speed on Unmatched) has its arrow off too', () => {
+  it('a row the filter turns off (speed on Unmatched) has both arrows off too', () => {
     const { lib, container } = mountPicker('name:asc');
     lib._switchTab('unmatched');
-    expect(arrowOf(container, 'avgSpeed').disabled).toBe(true);
-    click(arrowOf(container, 'avgSpeed'));
+    expect(dirBtn(container, 'avgSpeed', 'asc').disabled).toBe(true);
+    expect(dirBtn(container, 'avgSpeed', 'desc').disabled).toBe(true);
+    click(dirBtn(container, 'avgSpeed', 'asc'));
     expect(lib._sortKey).toBe('name:asc');
     lib._switchTab('matched');
-    expect(arrowOf(container, 'avgSpeed').disabled).toBe(false);
+    expect(dirBtn(container, 'avgSpeed', 'asc').disabled).toBe(false);
   });
 });
 
@@ -112,7 +125,7 @@ describe('the sort is kept for the next start', () => {
     click(dateRadio);                                    // the chosen row again: flipped
     expect(settings.store[SETTING_SORT].key).toBe('dateAdded:asc');
 
-    click(arrowOf(container, 'maxSpeed'));               // another row's arrow
+    click(dirBtn(container, 'maxSpeed', 'asc'));         // another row's arrow
     expect(settings.store[SETTING_SORT]).toMatchObject({ key: 'maxSpeed:asc', dirs: { dateAdded: 'asc', maxSpeed: 'asc' } });
   });
 

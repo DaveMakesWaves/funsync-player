@@ -16,6 +16,12 @@
 //   - the Autoblow's output limit is baked in (clampRawScriptContent), as
 //     for its video uploads. The Autoblow has no invert.
 //
+// PARKED (xander4367's log, 2026-12-04: each upload at a press took 3 to
+// 4.3 s, and the Autoblow stands still while one lands): when the video's
+// upload already carries this pattern after the video's end
+// (autoblow-park.js), the engage only starts the device there and the
+// release starts it back at the video's time. Nothing is uploaded either way.
+//
 // ORDER CONTRACT. app.js runs every engage and release for the Autoblow on
 // one queue (`_autoblowPatternQueue`), so two never interleave on the device:
 //   engage:  uploadPattern → (still current?) → syncStart(0)
@@ -58,13 +64,22 @@ export function autoblowPatternContent(rawContent, { once = false, cutoff = null
  * @param {boolean} [deps.once] — an ending: plays once, holds its end
  * @param {() => boolean} deps.isCurrent — false once this hold was released
  * @param {string} [deps.logTag] — 'OrgasmSwitch', 'EdgeHold' or 'PatternTest'
+ * @param {object} [deps.slot] — the pattern's parked slot (AutoblowSync.parkedSlot): started, not uploaded
+ * @param {object} [deps.token] — the hold's token (needed with `slot`)
  * @returns {Promise<'playing'|'stale'|'failed'|'error'>}
  */
 export async function engageAutoblowPattern({
   autoblowSync, autoblowManager, content, cutoff = null, once = false, isCurrent, logTag = 'OrgasmSwitch',
+  slot = null, token = null,
 }) {
   try {
     if (!isCurrent()) return 'stale';
+    if (slot && token) {
+      const started = await autoblowSync.playParked(token, slot);
+      if (!started || !isCurrent()) return 'stale';
+      console.log(`[${logTag}] Autoblow playing the parked ${once ? 'ending' : 'pattern'} (no upload)`);
+      return 'playing';
+    }
     const ok = await autoblowSync.uploadPattern(autoblowPatternContent(content, { once, cutoff }));
     if (!isCurrent()) return 'stale';   // released during the upload
     if (!ok) {

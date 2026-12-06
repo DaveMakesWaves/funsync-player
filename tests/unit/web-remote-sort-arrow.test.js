@@ -1,8 +1,9 @@
 // Eroto, forum #477 (2026-12-03): Avg Speed Slow-Fast took picking Fast-Slow,
 // reopening the menu and tapping it again; "I'd like it if I could just open
 // the menu and tap the down arrow ... Ideally with a box or something around
-// the arrow". The REAL phone SPA (index.html + app.js): each sort row's arrow
-// is a button for that field's other direction, in one tap, and the list
+// the arrow". The REAL phone SPA (index.html + app.js): each sort row has
+// both orders as buttons (the row's own pressed; the v0.12.0 design review
+// replaced one "other way" arrow), any order in one tap, and the list
 // follows. Only the WebSocket sync client is a fake.
 //
 // jsdom (no docblock): app.js queries the DOM at import.
@@ -75,7 +76,7 @@ afterAll(() => {
 
 const titles = () => [...document.querySelectorAll('#mainContent .card__title')].map((el) => el.textContent.trim());
 const row = (field) => document.querySelector(`#sortSheet input[name="sort"][value="${field}"]`).closest('.sheet__option');
-const arrow = (field) => row(field).querySelector('.sheet__option-arrow');
+const dirBtn = (field, dir) => row(field).querySelector(`.sheet__option-dir[data-dir="${dir}"]`);
 const label = (field) => row(field).querySelector('.sheet__option-label').textContent;
 const sheet = () => document.getElementById('sortSheet');
 const saved = () => JSON.parse(localStorage.getItem('funsync.remote.ui'));
@@ -88,10 +89,13 @@ describe('the phone\'s sort arrows (forum #477)', () => {
     document.getElementById('sortBtn').click();
     expect(sheet().hidden).toBe(false);
     expect(label('avgSpeed')).toBe('Avg Speed Fast-Slow');
-    expect(arrow('avgSpeed').tagName).toBe('BUTTON');
-    expect(arrow('avgSpeed').getAttribute('aria-label')).toMatch(/Slow-Fast/);
+    expect(dirBtn('avgSpeed', 'asc').tagName).toBe('BUTTON');
+    expect(dirBtn('avgSpeed', 'asc').getAttribute('aria-label')).toBe('Avg Speed Slow-Fast');
+    expect(dirBtn('avgSpeed', 'desc').getAttribute('aria-label')).toBe('Avg Speed Fast-Slow');
+    expect(dirBtn('avgSpeed', 'desc').getAttribute('aria-pressed')).toBe('true');
+    expect(document.querySelector('#sortSheet .sheet__option-arrow')).toBeNull();
 
-    tap(arrow('avgSpeed'));
+    tap(dirBtn('avgSpeed', 'asc'));
     expect(saved().sort).toBe('avgSpeed:asc');
     expect(sheet().hidden).toBe(true);
     expect(row('avgSpeed').querySelector('input').checked).toBe(true);
@@ -99,9 +103,12 @@ describe('the phone\'s sort arrows (forum #477)', () => {
     expect(await waitFor(() => titles().join() === 'Slow,Medium,Fast')).toBe(true);
   });
 
-  it('the chosen row\'s arrow flips it once, and the sheet stays open', async () => {
+  it('the chosen row\'s arrows set its order and the sheet stays open; its own order does nothing', async () => {
     document.getElementById('sortBtn').click();
-    tap(arrow('avgSpeed'));
+    tap(dirBtn('avgSpeed', 'asc'));                       // already Slow-Fast: nothing
+    expect(saved().sort).toBe('avgSpeed:asc');
+    expect(sheet().hidden).toBe(false);
+    tap(dirBtn('avgSpeed', 'desc'));
     expect(saved().sort).toBe('avgSpeed:desc');
     expect(saved().sortDirs.avgSpeed).toBe('desc');
     expect(sheet().hidden).toBe(false);

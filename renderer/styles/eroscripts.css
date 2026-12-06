@@ -948,6 +948,9 @@ html.backend-banner-shown #app > .eroscripts-panel {
   font-size: 12px;
 }
 .es-tool__select--set { border-color: var(--accent); color: var(--accent); }
+/* The browser's own ring was yellow on these (as on the dialogs': 2026-12-04). */
+.es-tool__select:focus-visible,
+.es-seg__btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 .es-card__tags { position: absolute; left: 6px; bottom: 8px; display: flex; gap: 4px; max-width: calc(100% - 12px); overflow: hidden; }
 .es-chip { padding: 1px 6px; border-radius: 4px; font-size: 10px; font-weight: 600; color: #fff; background: rgba(0, 0, 0, 0.7); white-space: nowrap; }
 .es-card__check {
@@ -1144,6 +1147,8 @@ html.backend-banner-shown #app > .eroscripts-panel {
   max-height: 220px;
   overflow-y: auto;
 }
+/* Opened upward: more room above the box than below (tag-input.js _placeList). */
+.es-taginput__list--up { top: auto; bottom: calc(100% + 4px); }
 .es-taginput__opt { padding: 5px 8px; border-radius: 5px; font-size: 13px; cursor: pointer; color: var(--text-primary); }
 .es-taginput__opt--on, .es-taginput__opt:hover { background: rgb(var(--ink-rgb) / 0.1); }
 
@@ -1311,15 +1316,23 @@ html.backend-banner-shown #app > .eroscripts-panel {
 .es-tool--sort .es-tool__icon { position: absolute; left: 9px; display: inline-flex; color: var(--text-secondary); pointer-events: none; }
 .es-tool--sort .es-tool__select { height: 30px; padding: 0 8px 0 28px; font-size: 13px; }
 .es-view__filters-btn { height: 30px; }
-.es-view__filters-pop {
+/* The Filters popover: this tab's and the Library's (`library__picker-pop--filters`
+   on both; the Library's since the v0.12.0 design review, Xai 2026-12-04). */
+.library__picker-pop--filters.es-view__filters-pop,
+#library-filters-pop {
   width: 360px;
   max-width: min(360px, calc(100vw - 32px));
   gap: 12px;
 }
-.es-view__filters-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px 12px; }
-.es-view__filters-pop .es-tool { display: flex; flex-direction: column; align-items: stretch; gap: 4px; min-width: 0; }
-.es-view__filters-pop .es-tool__select { width: 100%; height: 30px; }
-.es-view__filters-pop .es-tool__tags { width: 100%; }
+.es-view__filters-grid,
+.library__filters-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px 12px; }
+.library__picker-pop--filters .es-tool { display: flex; flex-direction: column; align-items: stretch; gap: 4px; min-width: 0; }
+.library__picker-pop--filters .es-tool__select { width: 100%; height: 30px; box-sizing: border-box; }
+.library__picker-pop--filters .es-tool__tags { width: 100%; max-width: none; box-sizing: border-box; }
+/* A suggestion with its group and count (the Library's tag boxes). */
+.es-taginput__opt:has(.es-taginput__opt-hint) { display: flex; align-items: baseline; gap: 8px; }
+.es-taginput__opt-label { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.es-taginput__opt-hint { flex-shrink: 0; font-size: 11px; color: var(--text-secondary); }
 .es-view__chips { padding: 0; margin: -2px 0 12px; align-items: center; }
 .es-view__chips-clear {
   border: 0;

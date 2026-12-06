@@ -311,3 +311,54 @@ describe('Resume plays with Autoplay on open off (v0.10.1)', () => {
     expect(video.currentTime).toBe(at);
   });
 });
+
+// "Resume videos opened from the library" (Xai, 2026-12-04;
+// player.resumeFromLibrary). The gate is the REAL `_resumeApplies`
+// (lifted with the load path); the playlist stub is off here.
+describe('a video opened from the library, with "Resume videos opened from the library"', () => {
+  const openFromLibrary = () => app._playFromLibrary(
+    { ...fileItem(CLIP), _playContext: { source: 'library', list: [] } },
+    { name: 'Long Clip.funscript', textContent: SCRIPT, _funscriptPath: CLIP_FS }, null, [],
+  );
+  beforeEach(() => {
+    app._isPlaylistContext = () => false;
+    app._fillerOptionsForUpload = () => ({ enabled: true });
+    globalThis.__liftedToasts = [];
+  });
+
+  it('Off (the default): no question, no position: from 0, as before', async () => {
+    app._maybeOfferResume = vi.fn(async () => RESUME_S);
+    openFromLibrary();
+    await vi.waitFor(() => expect(app.loadFunscript).toHaveBeenCalled());
+    await browserReadsTheFile();
+    for (let i = 0; i < 10; i++) await macrotask();
+    expect(app._maybeOfferResume).not.toHaveBeenCalled();
+    expect(video.currentTime).toBe(0);
+  });
+
+  it('Ask: the playlist\'s question; its Resume plays there, the Handy too', async () => {
+    app._settingsMap.set('player.resumeFromLibrary', 'ask');
+    app._maybeOfferResume = vi.fn(async (_p, _d, out) => { if (out) out.play = true; return RESUME_S; });
+    openFromLibrary();
+    await waitingForTheLength();
+    await browserReadsTheFile();
+    await vi.waitFor(() => expect(handyPlays().length).toBeGreaterThan(0));
+    for (let i = 0; i < 10; i++) await macrotask();
+    expect(app._maybeOfferResume).toHaveBeenCalledTimes(1);
+    expect(handyPlays()).toEqual([RESUME_MS]);
+    expect(playedAt).toEqual([RESUME_S]);
+  });
+
+  it('Always: no question; it opens at the position (paused, as any plain click) and says so', async () => {
+    app._settingsMap.set('player.resumeFromLibrary', 'always');
+    app._maybeOfferResume = vi.fn(async () => null);
+    openFromLibrary();
+    await vi.waitFor(() => expect(app.loadFunscript).toHaveBeenCalled());
+    await browserReadsTheFile();
+    for (let i = 0; i < 20; i++) await macrotask();
+    expect(app._maybeOfferResume).not.toHaveBeenCalled();
+    expect(video.currentTime).toBe(RESUME_S);
+    expect(playedAt).toEqual([]);
+    expect(globalThis.__liftedToasts.some((x) => x.key.startsWith('resume.resumedToast'))).toBe(true);
+  });
+});

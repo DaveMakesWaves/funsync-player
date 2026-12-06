@@ -87,10 +87,29 @@ export function liftCtorOptions(className, deps = {}) {
  * Build a class holding the named app.js methods. `deps` maps each free
  * identifier the methods use (imports, globals) to the value to give it.
  */
+/**
+ * Small gate methods a lifted method may call: lifted with it whenever its
+ * body (or another lifted one's) calls `this.<name>(`, so a new gate in a
+ * path many tests lift does not break each test's list. A test still stubs
+ * one by setting it on the instance (an own property wins over the class's).
+ * Added for "Resume videos opened from the library" (2026-12-04), which put
+ * `_resumeApplies` in the load, queue and Up Next paths.
+ */
+// `_samplePlayCount` (the play counter, 2026-12-04) rides on the resume tracking.
+const SHARED_GATES = ['_resumeApplies', '_libraryResumeMode', '_samplePlayCount'];
+
 export function liftAppClass(names, deps) {
   const keys = Object.keys(deps);
+  const all = [...names];
+  for (let grew = true; grew;) {
+    grew = false;
+    const bodies = all.map((n) => liftMethod(APP_SRC, n)).join('\n');
+    for (const gate of SHARED_GATES) {
+      if (!all.includes(gate) && bodies.includes(`this.${gate}(`)) { all.push(gate); grew = true; }
+    }
+  }
   // eslint-disable-next-line no-new-func
   const make = new Function(...keys,
-    `return class LiftedApp {\n${names.map((n) => liftMethod(APP_SRC, n)).join('\n\n')}\n};`);
+    `return class LiftedApp {\n${all.map((n) => liftMethod(APP_SRC, n)).join('\n\n')}\n};`);
   return make(...keys.map((k) => deps[k]));
 }

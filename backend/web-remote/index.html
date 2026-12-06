@@ -184,11 +184,12 @@
                  the row's other direction in one tap (forum #477). Labels
                  are filled by app.js (they change with direction), so no
                  data-i18n here. Matches the desktop picker. -->
-            <label class="sheet__option sheet__option--sort"><input type="radio" name="sort" value="name"><span class="sheet__option-label"></span><button type="button" class="sheet__option-arrow"></button></label>
-            <label class="sheet__option sheet__option--sort"><input type="radio" name="sort" value="dateAdded"><span class="sheet__option-label"></span><button type="button" class="sheet__option-arrow"></button></label>
-            <label class="sheet__option sheet__option--sort"><input type="radio" name="sort" value="duration"><span class="sheet__option-label"></span><button type="button" class="sheet__option-arrow"></button></label>
-            <label class="sheet__option sheet__option--sort"><input type="radio" name="sort" value="avgSpeed"><span class="sheet__option-label"></span><button type="button" class="sheet__option-arrow"></button></label>
-            <label class="sheet__option sheet__option--sort"><input type="radio" name="sort" value="maxSpeed"><span class="sheet__option-label"></span><button type="button" class="sheet__option-arrow"></button></label>
+            <label class="sheet__option sheet__option--sort"><input type="radio" name="sort" value="name"><span class="sheet__option-label"></span><span class="sheet__option-dirs" role="group"><button type="button" class="sheet__option-dir" data-dir="asc">↑</button><button type="button" class="sheet__option-dir" data-dir="desc">↓</button></span></label>
+            <label class="sheet__option sheet__option--sort"><input type="radio" name="sort" value="filePath"><span class="sheet__option-label"></span><span class="sheet__option-dirs" role="group"><button type="button" class="sheet__option-dir" data-dir="asc">↑</button><button type="button" class="sheet__option-dir" data-dir="desc">↓</button></span></label>
+            <label class="sheet__option sheet__option--sort"><input type="radio" name="sort" value="dateAdded"><span class="sheet__option-label"></span><span class="sheet__option-dirs" role="group"><button type="button" class="sheet__option-dir" data-dir="asc">↑</button><button type="button" class="sheet__option-dir" data-dir="desc">↓</button></span></label>
+            <label class="sheet__option sheet__option--sort"><input type="radio" name="sort" value="duration"><span class="sheet__option-label"></span><span class="sheet__option-dirs" role="group"><button type="button" class="sheet__option-dir" data-dir="asc">↑</button><button type="button" class="sheet__option-dir" data-dir="desc">↓</button></span></label>
+            <label class="sheet__option sheet__option--sort"><input type="radio" name="sort" value="avgSpeed"><span class="sheet__option-label"></span><span class="sheet__option-dirs" role="group"><button type="button" class="sheet__option-dir" data-dir="asc">↑</button><button type="button" class="sheet__option-dir" data-dir="desc">↓</button></span></label>
+            <label class="sheet__option sheet__option--sort"><input type="radio" name="sort" value="maxSpeed"><span class="sheet__option-label"></span><span class="sheet__option-dirs" role="group"><button type="button" class="sheet__option-dir" data-dir="asc">↑</button><button type="button" class="sheet__option-dir" data-dir="desc">↓</button></span></label>
           </div>
         </div>
       </div>

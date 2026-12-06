@@ -91,6 +91,11 @@ const DEFAULTS = {
       // `autoplayOnAdvance`, which covers Up Next / auto-advance only.
       // MUST match SETTINGS_DEFAULTS in settings-panel.js.
       autoplayOnOpen: false,
+      // Resume a video opened from the library (Xai, Discord 2026-12-04):
+      // 'off' (playlists only remember a position, as before), 'ask' (the
+      // library remembers too and asks), 'always' (resumes, with a toast).
+      // MUST match SETTINGS_DEFAULTS in settings-panel.js.
+      resumeFromLibrary: 'off',
       // 'multi' since 0.9.3 — see the matching entry in settings-panel.js's
       // SETTINGS_DEFAULTS, which MUST agree with this one.
       //
@@ -315,6 +320,11 @@ const DEFAULTS = {
       // renderer/js/resume-position.js and cleared on natural end.
       // `updatedAt` doubles as the last-played stamp.
       resumePositions: {},
+      // How many times each video has been played (the "Most Played" sort;
+      // Xai, 2026-12-04): `{ [videoPath]: { count, lastAt } }`. A play is 10 s
+      // watched in one opening, from any view (app.js _samplePlayCount).
+      // Forgotten with the video when you delete it (delete-plan.js).
+      playCounts: {},
       // Per-playlist "where was I" marker, so reopening a playlist shows
       // which video you were last on and can offer to continue from it.
       // Shape: `{ [playlistId]: { lastVideoPath, updatedAt } }`. Separate

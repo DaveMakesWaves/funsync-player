@@ -408,9 +408,9 @@ export function computeSpeedStats(actions) {
  * data and offers neither sort.
  *
  * @param {VideoEntry[]} videos — list to sort (not mutated)
- * @param {'name'|'duration'|'avgSpeed'|'maxSpeed'|'hasFunscript'|'stashRating'|'stashLastPlayed'} sortBy — sort criterion
+ * @param {'name'|'filePath'|'dateAdded'|'playCount'|'duration'|'avgSpeed'|'maxSpeed'|'hasFunscript'|'stashRating'|'stashLastPlayed'} sortBy — sort criterion
  * @param {'asc'|'desc'} [order='asc'] — sort direction
- * @param {{stash?: Map<string, {rating100?: number|null, lastPlayedMs?: number|null}>}} [options]
+ * @param {{stash?: Map<string, {rating100?: number|null, lastPlayedMs?: number|null}>, playCounts?: Object<string, {count: number}>}} [options]
  * @returns {VideoEntry[]} sorted copy
  */
 export function sortVideos(videos, sortBy, order = 'asc', options = {}) {
@@ -446,6 +446,28 @@ export function sortVideos(videos, sortBy, order = 'asc', options = {}) {
       // (stat failed) default to 0 → sort to the "oldest" end.
       sorted.sort((a, b) => dir * ((a.dateAdded || 0) - (b.dateAdded || 0)));
       break;
+
+    case 'filePath': {
+      // The whole path, folders first, numbers in order (Xai, 2026-12-04).
+      // Either slash reads the same. The phone's copy has the same case.
+      const keys = new Map(sorted.map((v) => [v, String(v?.path ?? '').replace(/\\/g, '/')]));
+      sorted.sort((a, b) => dir * naturalSortCollator.compare(keys.get(a), keys.get(b)) || compareVideoNames(a, b));
+      break;
+    }
+
+    case 'playCount': {
+      // Times played (app.js _samplePlayCount; Xai, 2026-12-04), from
+      // `options.playCounts` (library.playCounts). Never played is 0; equal
+      // counts go A-Z by name in both directions.
+      const counts = options?.playCounts && typeof options.playCounts === 'object' ? options.playCounts : {};
+      const countOf = (v) => {
+        const c = Number(counts[v?.path]?.count);
+        return Number.isFinite(c) && c > 0 ? c : 0;
+      };
+      const keys = new Map(sorted.map((v) => [v, countOf(v)]));
+      sorted.sort((a, b) => dir * (keys.get(a) - keys.get(b)) || compareVideoNames(a, b));
+      break;
+    }
 
     case 'hasFunscript':
       // Funscript videos first

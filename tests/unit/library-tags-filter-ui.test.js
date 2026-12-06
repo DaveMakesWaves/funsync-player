@@ -118,16 +118,61 @@ const flush = () => new Promise((r) => setTimeout(r, 0));
 const shown = () => [...container.querySelectorAll('.library__grid [data-video-path]')].map((el) => el.dataset.videoPath);
 const pop = () => container.querySelector('#library-filters-pop');
 const tagsSection = () => pop().querySelector('.library__picker-section--tags');
-const box = (key) => tagsSection().querySelector(`input[type="checkbox"][data-filter-key="${key}"]`);
 const chipKeys = () => [...container.querySelectorAll('#library-chips .filter-chip')].map((c) => c.dataset.filterKey);
 const chip = (key) => [...container.querySelectorAll('#library-chips .filter-chip')].find((c) => c.dataset.filterKey === key);
-// The All / Any switch (forum #486).
-const modeRadio = (mode) => tagsSection().querySelector(`input[type="radio"][data-tag-mode="${mode}"]`);
-function setMode(mode) {
-  const r = modeRadio(mode);
-  r.checked = true;
-  r.dispatchEvent(new Event('change', { bubbles: true }));
+// The Filters are the EroScripts tab's parts since the v0.12.0 design review
+// (Xai, 2026-12-04): labelled dropdowns, and two tag boxes.
+const selectOf = (key) => pop().querySelector(`select[data-filter-select="${key}"]`);
+const fieldOf = (key) => pop().querySelector(`.library__filter[data-filter="${key}"]`);
+function choose(key, value) {
+  const sel = selectOf(key);
+  expect(sel, `no field ${key}`).toBeTruthy();
+  expect([...sel.options].map((o) => o.value), `no ${value} in ${key}`).toContain(value);
+  sel.value = value;
+  sel.dispatchEvent(new Event('change', { bubbles: true }));
 }
+const includeBox = () => lib._tagIncludeBox;
+const excludeBox = () => lib._tagExcludeBox;
+const boxChips = (cls) => [...tagsSection().querySelectorAll(`.${cls} .es-taginput__chip`)].map((c) => c.dataset.tag);
+// A pick, by its chip key: a tag into the include (`tag:`) or exclude
+// (`tag-not:`) box, a category or "Tags from" in its dropdown ('' = off).
+function tick(key, on = true) {
+  const cut = key.indexOf(':');
+  const kind = key.slice(0, cut);
+  const value = key.slice(cut + 1);
+  if (kind === 'tag' || kind === 'tag-not') {
+    const b = kind === 'tag' ? includeBox() : excludeBox();
+    if (on) expect(b.add(value), `no tag ${value}`).toBe(true);
+    else b.remove(value);
+    return;
+  }
+  choose(kind, on ? value : '');
+}
+// Is a pick on, as its control shows it?
+function isOn(key) {
+  const cut = key.indexOf(':');
+  const kind = key.slice(0, cut);
+  const value = key.slice(cut + 1);
+  if (kind === 'tag') return boxChips('library__tags-include').includes(value);
+  if (kind === 'tag-not') return boxChips('library__tags-exclude').includes(value);
+  return selectOf(kind).value === value;
+}
+// The All / Any switch (forum #486): the EroScripts tab's segmented control.
+const modeBtn = (mode) => tagsSection().querySelector(`[data-tag-mode="${mode}"]`);
+const modeOn = (mode) => modeBtn(mode).getAttribute('aria-checked') === 'true';
+const setMode = (mode) => modeBtn(mode).click();
+// A box's suggestions as shown: [label, hint].
+async function suggestionsOf(b, text = '') {
+  b.input.value = text;
+  if (text) b.input.dispatchEvent(new Event('input'));
+  else b.input.dispatchEvent(new Event('focus'));
+  await settle();
+  return [...b.el.querySelectorAll('.es-taginput__opt')].map((li) => [
+    li.querySelector('.es-taginput__opt-label')?.textContent ?? li.textContent,
+    li.querySelector('.es-taginput__opt-hint')?.textContent ?? '',
+  ]);
+}
+const optionsOf = (key) => [...selectOf(key).options].map((o) => [o.value, o.textContent]);
 const badge = () => container.querySelector('#library-filters-badge');
 const overlays = () => [...document.querySelectorAll('.modal-overlay')];
 
@@ -135,22 +180,6 @@ function openFilters() {
   const btn = container.querySelector('#library-filters-btn');
   if (pop().hidden) btn.click();
   expect(pop().hidden).toBe(false);
-}
-
-function tick(key, on = true) {
-  const b = box(key);
-  expect(b, `no row ${key}`).toBeTruthy();
-  b.checked = on;
-  b.dispatchEvent(new Event('change', { bubbles: true }));
-}
-
-function rowsOf(facet) {
-  const set = tagsSection().querySelector(`fieldset[data-facet="${facet}"]`);
-  if (!set) return null;
-  return [...set.querySelectorAll('.library__tag-option')].map((l) => [
-    l.querySelector('.library__tag-option-label').textContent,
-    l.querySelector('.library__tag-option-count').textContent,
-  ]);
 }
 
 beforeEach(() => {
@@ -186,27 +215,56 @@ afterEach(async () => {
   delete window.app;
 });
 
-describe('the Tags section of the Filters picker', () => {
-  it('lists the engine\'s facets, translated, each value with its count of videos; Category and "Tags from" too', async () => {
+describe('the Tags part of the Filters', () => {
+  it('two tag boxes suggest every tag with its group and count, most used first; Category and "Tags from" list theirs with counts', async () => {
     await boot({ categories: [{ id: 'c1', name: 'Faves', color: '#f00' }], videoCategories: { [DELTA]: ['c1'] } });
     openFilters();
     const sec = tagsSection();
     expect(sec.querySelector('.library__picker-section-title').textContent).toBe('Tags');
-    expect([...sec.querySelectorAll('fieldset')].map((f) => f.dataset.facet))
-      .toEqual(['category', 'vr', 'device', 'content', 'source']);
-    expect([...sec.querySelectorAll('legend')].map((l) => l.textContent))
-      .toEqual(['Category', 'VR', 'Device', 'Content', 'Tags from']);
-    // the handy: Alpha (its EroScripts post) and Charlie (yours); osr2: Bravo's file.
-    expect(rowsOf('device')).toEqual([['the handy', '2'], ['osr2', '1']]);
-    // pov: Alpha (yours) and Bravo (its file).
-    // Most used first; your own spelling is the label (twin-only as typed).
-    expect(rowsOf('content')).toEqual([['pov', '2'], ['cosplay', '1'], ['twin-only', '1']]);
-    expect(rowsOf('category')).toEqual([['Faves', '1']]);
-    expect(rowsOf('source')).toEqual([['EroScripts', '1'], ['The script file', '1'], ['You', '3']]);
-    expect(box('tag:device:the-handy').getAttribute('aria-label')).toBe('the handy, 2 videos');
+    expect([...sec.querySelectorAll('.es-tool--tags .es-tool__label')].map((l) => l.textContent))
+      .toEqual(['With these tags', 'Without these tags']);
+    expect(includeBox().input.getAttribute('aria-label')).toBe('With these tags');
+    expect(includeBox().input.placeholder).toBe('Type or pick a tag');
+    // On focus, with nothing typed: the most used, each with its group and count.
+    // the handy: Alpha (its EroScripts post) and Charlie (yours); pov: Alpha (yours) and Bravo (its file).
+    const list = await suggestionsOf(includeBox());
+    expect(list.slice(0, 2)).toEqual(expect.arrayContaining([['the handy', 'Device · 2'], ['pov', 'Content · 2']]));
+    expect(list).toEqual(expect.arrayContaining([['osr2', 'Device · 1'], ['cosplay', 'Content · 1'], ['twin-only', 'Content · 1']]));
+    expect(optionsOf('category')).toEqual([['', 'All'], ['c1', 'Faves (1)']]);
+    expect(optionsOf('source')).toEqual([['', 'All'], ['eroscripts', 'EroScripts (1)'], ['funscript', 'The script file (1)'], ['user', 'You (3)']]);
   });
 
-  it('every ticked tag must be on the video (Dave 2026-11-22); one chip per tag; the badge counts each chip', async () => {
+  it('typing narrows the suggestions (a name starting with it first); Enter takes the first; a click on one adds it', async () => {
+    await boot();
+    openFilters();
+    expect((await suggestionsOf(includeBox(), 'o')).map((r) => r[0])).toEqual(['osr2', 'pov', 'cosplay', 'non vr', 'twin-only']);
+    includeBox().input.value = 'cos';
+    includeBox().input.dispatchEvent(new Event('input'));
+    await settle();
+    includeBox().input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+    expect(chipKeys()).toEqual(['tag:content:cosplay']);
+    expect(shown()).toEqual([CHARLIE]);
+    expect(boxChips('library__tags-include')).toEqual(['content:cosplay']);
+    // The chip in the box shows the name, not the key.
+    expect(tagsSection().querySelector('.library__tags-include .es-taginput__chip').textContent).toContain('cosplay');
+    // A tag in one box is not offered in the other.
+    expect((await suggestionsOf(excludeBox(), 'cos'))).toEqual([]);
+    const opt = [...(await suggestionsOf(excludeBox(), 'the')), null] && excludeBox().el.querySelector('.es-taginput__opt');
+    opt.dispatchEvent(new MouseEvent('mousedown', { bubbles: true }));
+    expect(chipKeys()).toEqual(['tag:content:cosplay', 'tag-not:device:the-handy']);
+    expect(shown()).toEqual([]);                          // Charlie has the handy too
+  });
+
+  it('a word that is no tag adds nothing; a tag typed in full adds it (case aside)', async () => {
+    await boot();
+    openFilters();
+    expect(includeBox().add('zzz')).toBe(false);
+    expect(chipKeys()).toEqual([]);
+    expect(includeBox().add('THE HANDY')).toBe(true);
+    expect(chipKeys()).toEqual(['tag:device:the-handy']);
+  });
+
+  it('every tag in the box must be on the video (Dave 2026-11-22); one chip per tag; the badge counts each chip', async () => {
     await boot();
     openFilters();
     tick('tag:device:the-handy');
@@ -219,6 +277,21 @@ describe('the Tags section of the Filters picker', () => {
     expect(chip('tag:device:the-handy').textContent).toBe('Device: the handy');
     expect(badge().hidden).toBe(false);
     expect(badge().textContent).toBe('3');
+    expect(includeBox().el.classList.contains('es-tool__tags--set')).toBe(true);
+  });
+
+  it('the exclude box drops the videos with a tag (ZeroScripts #501, Xai); its chips say "not"', async () => {
+    await boot();
+    openFilters();
+    tick('tag-not:content:pov');
+    expect(shown()).not.toContain(ALPHA);
+    expect(shown()).not.toContain(BRAVO);
+    expect(shown()).toContain(CHARLIE);
+    expect(chip('tag-not:content:pov').textContent).toBe('Content: not pov');
+    expect(excludeBox().el.classList.contains('es-tool__tags--set')).toBe(true);
+    chip('tag-not:content:pov').click();
+    expect(isOn('tag-not:content:pov')).toBe(false);
+    expect(shown()).toContain(ALPHA);
   });
 
   it('the badge counts the Match status chip and every tag chip', async () => {
@@ -231,7 +304,7 @@ describe('the Tags section of the Filters picker', () => {
     expect(shown()).toEqual([ALPHA]);
   });
 
-  it('a chip\'s × takes that tag off and unticks its row; the rest stay', async () => {
+  it('a chip\'s × takes that tag off and out of its box; the rest stay', async () => {
     await boot();
     openFilters();
     tick('tag:device:the-handy');
@@ -239,8 +312,8 @@ describe('the Tags section of the Filters picker', () => {
     expect(shown()).toEqual([CHARLIE]);
     chip('tag:content:cosplay').click();
     expect(chipKeys()).toEqual(['tag:device:the-handy']);
-    expect(box('tag:content:cosplay').checked).toBe(false);
-    expect(box('tag:device:the-handy').checked).toBe(true);
+    expect(isOn('tag:content:cosplay')).toBe(false);
+    expect(isOn('tag:device:the-handy')).toBe(true);
     expect(shown().sort()).toEqual([ALPHA, CHARLIE].sort());
     expect(badge().textContent).toBe('1');
   });
@@ -249,7 +322,7 @@ describe('the Tags section of the Filters picker', () => {
     await boot({ library: { hiddenTags: { [ALPHA]: ['pov'] } } });
     openFilters();
     // Only Bravo's file gives it now, so the file's spelling labels it.
-    expect(rowsOf('content').find((r) => r[0].toLowerCase() === 'pov')).toEqual(['POV', '1']);
+    expect((await suggestionsOf(includeBox(), 'pov'))[0]).toEqual(['POV', 'Content · 1']);
     tick('tag:content:pov');
     expect(shown()).toEqual([BRAVO]);
   });
@@ -265,94 +338,160 @@ describe('the Tags section of the Filters picker', () => {
   });
 
   // Forum #486 (Dave 2026-12-04): "Show videos with: All of these / Any of
-  // these", All the default; every pick of the section counts.
-  it('Category: All needs every picked category, Any one; the switch re-filters at once', async () => {
+  // these", All the default; every pick of the part counts.
+  it('Category: with a tag, All needs both, Any one; the switch re-filters at once', async () => {
     await boot({
       categories: [{ id: 'c1', name: 'Faves', color: '#f00' }, { id: 'c2', name: 'Later', color: '#0f0' }],
       videoCategories: { [DELTA]: ['c1'], [ALPHA]: ['c2'], [CHARLIE]: ['c2'] },
     });
     openFilters();
-    expect(modeRadio('all').checked).toBe(true);
+    expect(modeOn('all')).toBe(true);
     tick('category:c1');
     expect(shown()).toEqual([DELTA]);
     expect(chip('category:c1').textContent).toBe('Category: Faves');
-    tick('category:c2');
+    expect(selectOf('category').classList.contains('es-tool__select--set')).toBe(true);
+    tick('tag:content:cosplay');
     expect(shown()).toEqual([]);
     setMode('any');
-    expect(shown().sort()).toEqual([ALPHA, CHARLIE, DELTA].sort());
+    expect(shown().sort()).toEqual([CHARLIE, DELTA].sort());
     setMode('all');
     tick('category:c1', false);
-    tick('tag:content:cosplay');
     expect(shown()).toEqual([CHARLIE]);
+    // One category at a time: another one replaces it.
+    tick('category:c2');
+    expect(lib._tagFilterState().categories).toEqual(['c2']);
   });
 
-  it('"Tags from": All needs tags from every picked source, Any from one', async () => {
+  it('"Tags from": with a tag, All needs both, Any one', async () => {
     await boot();
     openFilters();
     tick('source:funscript');
     expect(shown()).toEqual([BRAVO]);
     expect(chip('source:funscript').textContent).toBe('Tags from: The script file');
-    tick('source:eroscripts');
+    tick('tag:device:the-handy');
     expect(shown()).toEqual([]);
     setMode('any');
-    expect(shown().sort()).toEqual([ALPHA, BRAVO].sort());
+    expect(shown().sort()).toEqual([ALPHA, BRAVO, CHARLIE].sort());
   });
 
-  it('the switch: its label, the mode alone narrows nothing, Clear filters puts it back to All', async () => {
+  it('the switch: its label, the mode alone narrows nothing, arrows move it, Clear filters puts it back to All', async () => {
     await boot();
     openFilters();
     const group = tagsSection().querySelector('.library__tag-mode');
+    expect(group.classList.contains('es-seg')).toBe(true);
     expect(group.getAttribute('role')).toBe('radiogroup');
     expect(group.getAttribute('aria-label')).toBe('Show videos with');
-    expect([...group.querySelectorAll('label')].map((l) => l.textContent)).toEqual(['All of these', 'Any of these']);
+    expect([...group.querySelectorAll('[role="radio"]')].map((b) => b.textContent)).toEqual(['All of these', 'Any of these']);
     const before = shown().length;
     setMode('any');
+    expect(modeBtn('any').classList.contains('es-seg__btn--on')).toBe(true);
     expect(shown()).toHaveLength(before);
     tick('tag:content:pov');
     tick('tag:content:cosplay');
     expect(shown().sort()).toEqual([ALPHA, BRAVO, CHARLIE].sort());
+    modeBtn('any').focus();
+    modeBtn('any').dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowLeft', bubbles: true }));
+    expect(modeOn('all')).toBe(true);
+    expect(document.activeElement).toBe(modeBtn('all'));
+    setMode('any');
     lib._clearAllFilters();
-    expect(modeRadio('all').checked).toBe(true);
+    expect(modeOn('all')).toBe(true);
     expect(lib._tagFilterState().mode).toBe('all');
   });
 
-  it('the find box narrows the rows; nothing found says so', async () => {
-    await boot({ categories: [{ id: 'c1', name: 'Handy picks', color: '#f00' }], videoCategories: { [DELTA]: ['c1'] } });
+  it('"Manage tags…" is a button at the top of the part, beside All / Any', async () => {
+    await boot();
     openFilters();
-    const find = tagsSection().querySelector('.library__tag-find');
-    find.value = 'HAN';
-    find.dispatchEvent(new Event('input'));
-    expect([...tagsSection().querySelectorAll('fieldset')].map((f) => f.dataset.facet)).toEqual(['category', 'device']);
-    expect(rowsOf('device')).toEqual([['the handy', '2']]);
-    find.value = 'zzz';
-    find.dispatchEvent(new Event('input'));
-    expect(tagsSection().querySelectorAll('fieldset')).toHaveLength(0);
-    const note = tagsSection().querySelector('.library__tag-note');
-    expect(note.hidden).toBe(false);
-    expect(note.textContent).toBe('Nothing matches “zzz”.');
+    const head = tagsSection().querySelector('.library__tags-head');
+    expect(head).toBe(tagsSection().firstElementChild);
+    const manage = head.querySelector('.library__tag-manage');
+    expect(manage.tagName).toBe('BUTTON');
+    expect(manage.textContent).toBe(EN.library.tagManagerButton);
   });
 
-  it('a long facet shows ten rows and "Show all (n)"; ticked rows always show', async () => {
-    const many = Array.from({ length: 12 }, (_, i) => `topic ${String(i).padStart(2, '0')}`);
+  it('the empty box lists the twelve most used; typing finds the rest', async () => {
+    const many = Array.from({ length: 14 }, (_, i) => `topic ${String(i).padStart(2, '0')}`);
     await boot({ library: { userTags: { [DELTA]: many } } });
     openFilters();
-    // Twelve of Delta's, and pov from Bravo's file.
-    expect(rowsOf('content')).toHaveLength(10);
-    const more = tagsSection().querySelector('fieldset[data-facet="content"] .library__tag-show-all');
-    expect(more.textContent).toBe('Show all (13)');
-    more.click();
-    expect(rowsOf('content')).toHaveLength(13);
-    tick('tag:content:topic-11');
-    tagsSection().querySelector('fieldset[data-facet="content"] .library__tag-show-all').click(); // Show fewer
-    expect(rowsOf('content').map((r) => r[0])).toContain('topic 11');
+    expect(await suggestionsOf(includeBox())).toHaveLength(12);
+    expect((await suggestionsOf(includeBox(), 'topic 13')).map((r) => r[0])).toEqual(['topic 13']);
   });
 
-  it('a library with no tags and no categories says so', async () => {
+  it('a library with no tags and no categories says so; Category and "Tags from" are not shown', async () => {
     await boot({ library: { userTags: {}, scriptTags: {} }, metaMap: {} });
     openFilters();
     const note = tagsSection().querySelector('.library__tag-note');
     expect(note.hidden).toBe(false);
     expect(note.textContent).toBe('No tags or categories on your videos yet.');
+    expect(fieldOf('category').hidden).toBe(true);
+    expect(fieldOf('source').hidden).toBe(true);
+  });
+});
+
+describe('the Filters: dropdowns as the EroScripts tab has them (the v0.12.0 design review)', () => {
+  it('one grid of labelled dropdowns, each marked while it filters; Match status, VR', async () => {
+    await boot({ tab: 'all' });
+    openFilters();
+    const grid = pop().querySelector('.library__filters-grid');
+    expect(grid).toBe(pop().firstElementChild);
+    const visible = [...grid.querySelectorAll(':scope > .library__filter')].filter((f) => !f.hidden).map((f) => f.dataset.filter);
+    expect(visible).toEqual(['tab', 'vr', 'post', 'tagged', 'device']);
+    expect([...grid.querySelectorAll(':scope > .library__filter:not([hidden]) .es-tool__label')].map((l) => l.textContent))
+      .toEqual(['Match status', 'VR', 'EroScripts post', 'Tagged', 'Device speed']);
+    expect(optionsOf('tab').map((o) => o[1])).toEqual(['All', 'Matched', 'Unmatched', 'Scripts']);
+    expect(selectOf('tab').classList.contains('es-tool__select--set')).toBe(false);
+    choose('tab', 'matched');
+    expect(chipKeys()).toEqual(['tab']);
+    expect(selectOf('tab').classList.contains('es-tool__select--set')).toBe(true);
+    choose('vr', 'vr');
+    expect(chipKeys()).toEqual(['tab', 'vr']);
+    chip('vr').click();
+    expect(selectOf('vr').value).toBe('all');
+    chip('tab').click();
+    expect(selectOf('tab').value).toBe('all');
+    // Not a radio list any more.
+    expect(pop().querySelectorAll('input[type="radio"]')).toHaveLength(0);
+  });
+
+  it('"EroScripts post": linked or not (Xai 8); its chip and Clear filters', async () => {
+    await boot({ tab: 'all' });
+    openFilters();
+    expect(optionsOf('post')).toEqual([['any', 'All'], ['linked', 'Linked'], ['unlinked', 'Not linked']]);
+    choose('post', 'linked');
+    expect(shown()).toEqual([ALPHA]);                       // the one with a post record
+    expect(chip('post').textContent).toBe('EroScripts post: Linked');
+    expect(badge().textContent).toBe('1');
+    choose('post', 'unlinked');
+    expect(shown()).not.toContain(ALPHA);
+    expect(shown().length).toBe(ALL.length - 1);
+    lib._clearAllFilters();
+    expect(selectOf('post').value).toBe('any');
+    expect(chipKeys()).toEqual([]);
+  });
+
+  it('"Tagged": with tags or without any (Xai 8), as the tag index has them', async () => {
+    await boot({ tab: 'all' });
+    openFilters();
+    choose('tagged', 'untagged');
+    const untagged = shown();
+    expect(untagged).not.toContain(ALPHA);
+    expect(untagged).not.toContain(CHARLIE);
+    expect(untagged).toContain(DELTA);
+    expect(chip('tagged').textContent).toBe('Without tags');
+    choose('tagged', 'tagged');
+    expect(shown().sort()).toEqual([...lib._tagIndexMemo().get().index.keys()].filter((k) => ALL.includes(k)).sort());
+    chip('tagged').click();
+    expect(selectOf('tagged').value).toBe('any');
+    expect(shown().length).toBe(ALL.length);
+  });
+
+  it('a video whose post names another script is not linked', async () => {
+    await boot({ tab: 'all' });
+    const tags = ds.get('library.scriptTags');
+    ds.set('library.scriptTags', { ...tags, [ALPHA]: { ...tags[ALPHA], scriptPath: 'C:/elsewhere/Other.funscript' } });
+    openFilters();
+    choose('post', 'linked');
+    expect(shown()).toEqual([]);
   });
 });
 
@@ -405,12 +544,15 @@ describe('what the Tags filter leaves alone', () => {
     tick('tag:content:pov');
     chip('tag:content:pov').click();
     tick('source:user');
+    choose('post', 'unlinked');
+    choose('tagged', 'untagged');
     expect(setSetting).not.toHaveBeenCalled();
     const fresh = new Library({ settings: ds });
     expect(fresh._tagChips()).toEqual([]);
+    expect(fresh._postTaggedChips()).toEqual([]);
   });
 
-  it('Clear filters (the filtered-to-nothing state) clears the tags and unticks their rows', async () => {
+  it('Clear filters (the filtered-to-nothing state) clears the tags and empties their boxes', async () => {
     await boot({ tab: 'all' });
     openFilters();
     tick('tag:device:osr2');
@@ -420,7 +562,8 @@ describe('what the Tags filter leaves alone', () => {
     expect(cta.textContent).toBe(EN.library.emptyFilteredCta);
     cta.click();
     expect(chipKeys()).toEqual([]);
-    expect(box('tag:device:osr2').checked).toBe(false);
+    expect(isOn('tag:device:osr2')).toBe(false);
+    expect(includeBox().tags).toEqual([]);
     expect(shown().length).toBe(ALL.length);
   });
 });
@@ -434,7 +577,8 @@ describe('the one tag index follows the data', () => {
     meta.map = { ...meta.map, [ECHO_A_OWN]: { tags: ['pov'], topicTags: [], performers: [], creator: null } };
     meta.version = 2;
     for (const cb of meta.listeners) cb();
-    expect(rowsOf('content')[0]).toEqual(['pov', '3']); // the open picker's count, at once
+    // The boxes read the index as it is now, so their counts follow at once.
+    expect(lib._tagIndexMemo().get().counts.get('content:pov').count).toBe(3);
     await flush();
     expect(shown().sort()).toEqual([ALPHA, BRAVO, ECHO_A].sort());
   });
@@ -673,14 +817,7 @@ describe('bulk tag editing from Select mode', () => {
 });
 
 // Forum #486 (Dave 2026-12-04): "too fast for my device" in the Filters picker.
-describe('the Device speed filter', () => {
-  const sec = () => pop().querySelector('.library__picker-section--speedfit');
-  const pick = (name, value) => {
-    const r = sec().querySelector(`input[name="${name}"][value="${value}"]`);
-    r.checked = true;
-    r.dispatchEvent(new Event('change', { bubbles: true }));
-  };
-  async function bootWithShares() {
+describe('the Device speed filter', () => {  async function bootWithShares() {
     await boot();
     const byPath = new Map(lib._videos.map((v) => [v.path, v]));
     // Alpha: slow; Bravo: 40% of moving time over Handy 2's top, 2% over the Pro's; Echo A: not known yet.
@@ -690,26 +827,32 @@ describe('the Device speed filter', () => {
     openFilters();
   }
 
-  it('off by default; picking a device keeps the scripts it can play, with a chip and the badge', async () => {
+  it('off by default, its other fields not shown; picking a device shows them and keeps the scripts it can play', async () => {
     await bootWithShares();
-    expect(sec().querySelector('input[name="library-filter-speedfit-device"][value=""]').checked).toBe(true);
-    expect(sec().querySelector('input[name="library-filter-speedfit-show"][value="fits"]').disabled).toBe(true);
-    pick('library-filter-speedfit-device', 'handy2');
+    expect(selectOf('device').value).toBe('');
+    // The v0.12.0 design review: they sat there disabled before.
+    expect(fieldOf('show').hidden).toBe(true);
+    expect(fieldOf('percent').hidden).toBe(true);
+    expect(pop().querySelector('.library__speedfit-hint').hidden).toBe(true);
+    choose('device', 'handy2');
     expect(shown()).toEqual([ALPHA]);
     expect(chip('speed-fit').textContent).toBe('Fits Handy 2');
     expect(container.querySelector('#library-filters-badge').textContent).toBe('1');
-    expect(sec().querySelector('input[name="library-filter-speedfit-show"][value="fits"]').disabled).toBe(false);
+    expect(fieldOf('show').hidden).toBe(false);
+    expect(fieldOf('percent').hidden).toBe(false);
+    expect(pop().querySelector('.library__speedfit-hint').hidden).toBe(false);
+    expect(selectOf('device').classList.contains('es-tool__select--set')).toBe(true);
   });
 
   it('too fast, the Pro, and the percent; the chip’s × and Clear filters turn it off', async () => {
     await bootWithShares();
-    pick('library-filter-speedfit-device', 'handy2');
-    pick('library-filter-speedfit-show', 'tooFast');
+    choose('device', 'handy2');
+    choose('show', 'tooFast');
     expect(shown()).toEqual([BRAVO]);
     expect(chip('speed-fit').textContent).toBe('Too fast for Handy 2');
-    pick('library-filter-speedfit-device', 'handy2Pro');
+    choose('device', 'handy2Pro');
     expect(shown()).toEqual([]);                      // 2% over the Pro is within 5%
-    const pct = sec().querySelector('.library__speedfit-percent-input');
+    const pct = pop().querySelector('.library__speedfit-percent-input');
     pct.value = '1';
     pct.dispatchEvent(new Event('change', { bubbles: true }));
     expect(shown()).toEqual([BRAVO]);
@@ -717,16 +860,18 @@ describe('the Device speed filter', () => {
     if (chip('speed-fit')) chip('speed-fit').click();
     expect(chip('speed-fit')).toBeUndefined();
     expect(shown().length).toBe(ALL.length);
-    pick('library-filter-speedfit-device', 'handy1');
+    choose('device', 'handy1');
     lib._clearAllFilters();
     expect(lib._speedFitState().device).toBeNull();
-    expect(sec().querySelector('input[name="library-filter-speedfit-device"][value=""]').checked).toBe(true);
+    expect(selectOf('device').value).toBe('');
+    expect(fieldOf('show').hidden).toBe(true);
   });
 
   it('the overclocked Pro has a translated name', async () => {
     await bootWithShares();
-    const labels = [...sec().querySelectorAll('input[name="library-filter-speedfit-device"]')].map((r) => r.closest('label').textContent);
-    expect(labels).toEqual(['Any device (off)', 'Handy 2', 'Handy 2 Pro', 'Handy 1', 'Handy 2 Pro (overclocked)']);
+    const labels = optionsOf('device').map((o) => o[1]);
+    // The off choice says "All", as every other field's does (v0.12.0 design review).
+    expect(labels).toEqual(['All', 'Handy 2', 'Handy 2 Pro', 'Handy 1', 'Handy 2 Pro (overclocked)']);
   });
 });
 
@@ -742,9 +887,7 @@ describe('the Device speed filter fills in shares it does not have yet', () => {
     window.funsync = { ...(before || {}), getSpeedStats };
     try {
       openFilters();
-      const r = pop().querySelector('.library__picker-section--speedfit input[name="library-filter-speedfit-device"][value="handy2"]');
-      r.checked = true;
-      r.dispatchEvent(new Event('change', { bubbles: true }));
+      choose('device', 'handy2');
       expect(shown()).toEqual([]);              // nothing known yet
       for (let i = 0; i < 20 && shown().length === 0; i++) await flush();
       expect(getSpeedStats).toHaveBeenCalled();
@@ -762,6 +905,13 @@ describe('the tag manager', () => {
   const tm = () => [...document.querySelectorAll('.tag-manager')].find((p) => !p.classList.contains('tag-manager--pick'));
   const rowOf = (key) => tm()?.querySelector(`.tag-manager__row[data-tag-key="${key}"]`);
   const topPanel = () => [...document.querySelectorAll('.modal-overlay')].at(-1);
+  // A row's actions are in its ⋮ menu (the v0.12.0 design review): open it, choose the item.
+  const menuItemOf = (key, label) => {
+    rowOf(key).querySelector('.row-menu-btn').click();
+    return [...rowOf(key).querySelectorAll('.row-menu__item')].find((b) => b.textContent === label);
+  };
+  const choose = (key, label) => menuItemOf(key, label).click();
+  const showTab = (id) => tm().querySelector(`#tag-manager-tab-${id}`).click();
   const until = async (cond) => { for (let i = 0; i < 30 && !cond(); i++) await flush(); return cond(); };
   async function openManager() {
     if (!document.getElementById('toast-container')) {
@@ -807,7 +957,7 @@ describe('the tag manager', () => {
   it('Rename… renames the tag for every video and source; Take off puts it back', async () => {
     await boot();
     await openManager();
-    rowOf('content:pov').querySelector('.tag-manager__rename').click();
+    choose('content:pov', EN.library.tagManagerRename);
     expect(await until(() => !!topPanel()?.querySelector('.modal-input'))).toBe(true);
     topPanel().querySelector('.modal-input').value = 'Point of view';
     topPanel().querySelector('.modal-btn--primary').click();
@@ -815,12 +965,13 @@ describe('the tag manager', () => {
     expect(ds.get('library.tagSettings').aliases).toEqual({ pov: 'Point of view' });
     expect(rowOf('content:pov')).toBeNull();
     expect(rowOf('content:point-of-view').querySelector('.tag-manager__count').textContent).toBe('2 videos');
-    // The name as typed, and the focus on that row's Rename (it fell to
-    // <body> when the list was drawn again: manual test 2026-12-04).
+    // The name as typed, and the focus on that row's ⋮ (it fell to <body>
+    // when the list was drawn again: manual test 2026-12-04).
     expect(rowOf('content:point-of-view').querySelector('.tag-manager__name').textContent).toBe('Point of view');
-    expect(await until(() => document.activeElement === rowOf('content:point-of-view')?.querySelector('.tag-manager__rename'))).toBe(true);
+    expect(await until(() => document.activeElement === rowOf('content:point-of-view')?.querySelector('.row-menu-btn'))).toBe(true);
     // The filter reads the renamed key.
     expect(lib._tagIndexMemo().get().index.get(ALPHA).map((t) => t.key)).toContain('content:point-of-view');
+    showTab('aliases');
     tm().querySelector('.tag-manager__alias[data-alias-from="pov"] .tag-manager__alias-off').click();
     expect(await until(() => !!rowOf('content:pov'))).toBe(true);
     expect(ds.get('library.tagSettings').aliases).toEqual({});
@@ -829,7 +980,7 @@ describe('the tag manager', () => {
   it('Merge into… joins two tags (one row, the videos of both); its Undo splits them again', async () => {
     await boot();
     await openManager();
-    rowOf('content:cosplay').querySelector('.tag-manager__merge').click();
+    choose('content:cosplay', EN.library.tagManagerMerge);
     const pick = () => document.querySelector('.tag-manager--pick');
     expect(await until(() => !!pick())).toBe(true);
     const find = pick().querySelector('.tag-manager__find');
@@ -846,17 +997,96 @@ describe('the tag manager', () => {
   it('Hide everywhere and Show again; Group… moves a tag to another group', async () => {
     await boot();
     await openManager();
-    rowOf('vr:non-vr').querySelector('.tag-manager__hide').click();
+    choose('vr:non-vr', EN.library.tagManagerHide);
     expect(await until(() => !rowOf('vr:non-vr'))).toBe(true);
     expect(ds.get('library.tagSettings').hidden).toEqual(['vr:non-vr']);
+    showTab('hidden');
     tm().querySelector('.tag-manager__hidden[data-tag-key="vr:non-vr"] .tag-manager__show').click();
     expect(await until(() => !!rowOf('vr:non-vr'))).toBe(true);
+    showTab('tags');
 
-    rowOf('content:cosplay').querySelector('.tag-manager__group').click();
+    choose('content:cosplay', EN.library.tagManagerGroup);
     expect(await until(() => !!topPanel()?.querySelector('.modal-list-item[data-id="display"]'))).toBe(true);
     topPanel().querySelector('.modal-list-item[data-id="display"]').click();
     expect(await until(() => !!rowOf('display:cosplay'))).toBe(true);
     expect(ds.get('library.tagSettings').facetOverrides).toEqual({ cosplay: 'display' });
+  });
+});
+
+describe('the tag manager: tabs and the ⋮ menu (the v0.12.0 design review)', () => {
+  const tm = () => [...document.querySelectorAll('.tag-manager')].find((p) => !p.classList.contains('tag-manager--pick'));
+  const rowOf = (key) => tm()?.querySelector(`.tag-manager__row[data-tag-key="${key}"]`);
+  async function openIt() {
+    openFilters();
+    tagsSection().querySelector('.library__tag-manage').click();
+    for (let i = 0; i < 30 && !tm(); i++) await flush();
+  }
+
+  it('three tabs in the canonical strip, counts on them, one panel on screen, arrows move along', async () => {
+    await boot();
+    ds.set('library.tagSettings', { aliases: { pov: 'Point of view' }, hidden: ['vr:non-vr', 'content:old'], facetOverrides: {} });
+    await openIt();
+    const tabs = [...tm().querySelectorAll('.dialog-tabs [role="tab"]')];
+    expect(tabs.map((b) => b.dataset.tab)).toEqual(['tags', 'aliases', 'hidden']);
+    expect(tm().querySelector('.dialog-tabs').getAttribute('role')).toBe('tablist');
+    const count = (id) => tm().querySelector(`#tag-manager-tab-${id} .dialog-tab__count`).textContent;
+    expect([count('aliases'), count('hidden')]).toEqual(['1', '2']);
+    expect(Number(count('tags'))).toBe(tm().querySelectorAll('.tag-manager__row').length);
+    const panel = (id) => tm().querySelector(`#tag-manager-panel-${id}`);
+    expect([panel('tags').hidden, panel('aliases').hidden, panel('hidden').hidden]).toEqual([false, true, true]);
+    expect(tabs[0].getAttribute('aria-selected')).toBe('true');
+    tabs[0].focus();
+    tabs[0].dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }));
+    expect(document.activeElement).toBe(tabs[1]);
+    expect([panel('tags').hidden, panel('aliases').hidden]).toEqual([true, false]);
+    tabs[1].dispatchEvent(new KeyboardEvent('keydown', { key: 'End', bubbles: true }));
+    expect(panel('hidden').hidden).toBe(false);
+    // One scroll area, no list scrolling on its own.
+    expect(tm().querySelectorAll('.tag-manager__scroll')).toHaveLength(1);
+  });
+
+  it('each row has one ⋮ (no pill buttons); its menu: arrows move, Escape closes the menu and not the dialog', async () => {
+    await boot();
+    await openIt();
+    const row = rowOf('content:pov');
+    expect(row.querySelectorAll('.modal-btn')).toHaveLength(0);
+    const btn = row.querySelector('.row-menu-btn');
+    expect(btn.getAttribute('aria-haspopup')).toBe('menu');
+    expect(btn.getAttribute('aria-label')).toBe(EN.library.tagManagerRowMenu.replace('{tag}', row.querySelector('.tag-manager__name').textContent));
+    btn.click();
+    const menu = row.querySelector('.row-menu[role="menu"]');
+    expect(menu).toBeTruthy();
+    expect(btn.getAttribute('aria-expanded')).toBe('true');
+    const items = [...menu.querySelectorAll('[role="menuitem"]')];
+    expect(items.map((b) => b.textContent)).toEqual([EN.library.tagManagerRename, EN.library.tagManagerMerge, EN.library.tagManagerGroup, EN.library.tagManagerHide]);
+    expect(document.activeElement).toBe(items[0]);
+    menu.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true }));
+    expect(document.activeElement).toBe(items[1]);
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    for (let i = 0; i < 5; i++) await flush();
+    expect(row.querySelector('.row-menu')).toBeNull();
+    expect(tm()).toBeTruthy();                       // the dialog stays
+    expect(document.activeElement).toBe(btn);        // back on the ⋮
+    btn.click();
+    btn.click();                                    // the same ⋮ again: shut
+    expect(row.querySelector('.row-menu')).toBeNull();
+  });
+
+  it('a name has no Group… (names keep their own groups)', async () => {
+    await boot();
+    ds.set('library.userTags', { ...ds.get('library.userTags'), [ALPHA]: ['performer:Ann Lee'] });
+    await openIt();
+    const row = rowOf('performer:ann-lee');
+    row.querySelector('.row-menu-btn').click();
+    expect([...row.querySelectorAll('.row-menu__item')].map((b) => b.textContent)).not.toContain(EN.library.tagManagerGroup);
+  });
+
+  it('an empty tab says so', async () => {
+    await boot();
+    ds.set('library.tagSettings', { aliases: {}, hidden: [], facetOverrides: {} });
+    await openIt();
+    expect(tm().querySelector('#tag-manager-panel-aliases .tag-manager__empty').textContent).toBe(EN.library.tagManagerAliasesNone);
+    expect(tm().querySelector('#tag-manager-panel-hidden .tag-manager__empty').textContent).toBe(EN.library.tagManagerHiddenNone);
   });
 });
 
@@ -872,11 +1102,19 @@ describe('the tag manager: a tag only you gave', () => {
     tagsSection().querySelector('.library__tag-manage').click();
     for (let i = 0; i < 30 && !document.querySelector('.tag-manager'); i++) await flush();
     const row = (key) => document.querySelector(`.tag-manager .tag-manager__row[data-tag-key="${key}"]`);
-    // cosplay: Charlie's own tag only. non-vr: from Alpha's post.
-    expect(row('content:cosplay').querySelector('.tag-manager__remove-all')).toBeTruthy();
-    expect(row('content:cosplay').querySelector('.tag-manager__hide')).toBeNull();
-    expect(row('vr:non-vr').querySelector('.tag-manager__hide')).toBeTruthy();
-    row('content:cosplay').querySelector('.tag-manager__remove-all').click();
+    // cosplay: Charlie's own tag only. non-vr: from Alpha's post. In each
+    // row's ⋮ menu; Remove from all is marked as the destructive item.
+    const items = (key) => {
+      row(key).querySelector('.row-menu-btn').click();
+      const list = [...row(key).querySelectorAll('.row-menu__item')];
+      return list;
+    };
+    const cosplay = items('content:cosplay');
+    expect(cosplay.map((b) => b.textContent)).toContain(EN.library.tagManagerRemoveAll);
+    expect(cosplay.map((b) => b.textContent)).not.toContain(EN.library.tagManagerHide);
+    expect(cosplay.find((b) => b.textContent === EN.library.tagManagerRemoveAll).classList.contains('row-menu__item--danger')).toBe(true);
+    expect(items('vr:non-vr').map((b) => b.textContent)).toContain(EN.library.tagManagerHide);
+    items('content:cosplay').find((b) => b.textContent === EN.library.tagManagerRemoveAll).click();
     for (let i = 0; i < 20 && row('content:cosplay'); i++) await flush();
     expect(row('content:cosplay')).toBeNull();
     expect(ds.get('library.userTags')[CHARLIE]).toEqual(['the handy']);

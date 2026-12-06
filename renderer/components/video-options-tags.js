@@ -102,6 +102,7 @@
  *       (a running Get tags request finishes and saves its result).
  */
 
+import { openRowMenu, closeRowMenu, openRowMenuKey } from '../js/row-menu.js';
 import { Modal } from './modal.js';
 import { t, getCurrentLocale } from '../js/i18n.js';
 import { showToast } from '../js/toast.js';
@@ -536,7 +537,7 @@ class TagsSection {
     this.needsLogin = false; // a 401 / 403 said the session is dead
     this.scriptMeta = null;
     this.showAll = false;
-    this.menu = null; // {el, key, labelBtn}
+    this.menuKey = null; // the chip whose menu is open (row-menu.js holds the menu)
     this.suggest = { open: false, items: [], active: -1 };
     this.pendingUndo = null; // fallback Undo (no ctx.announceUndo)
     this.cooldownTimer = null;
@@ -782,7 +783,7 @@ class TagsSection {
   }
 
   handleEscape() {
-    if (this.menu) {
+    if (this.menuOpen()) {
       this.closeMenu({ focus: true });
       return true;
     }
@@ -1387,79 +1388,36 @@ class TagsSection {
   // ---- the chip menu ----
 
   openMenu(tag, labelBtn) {
-    const wasOpen = this.menu?.key === tag.key;
-    this.closeMenu({ focus: false });
-    if (wasOpen) {
-      labelBtn.focus();
-      return;
-    }
-    const menu = el('ul', 'video-options-tags__menu');
-    menu.setAttribute('role', 'menu');
-    menu.setAttribute('aria-label', t('videoOptions.tags.menu.aria', { name: shownLabel(tag) }));
+    // The shared row menu (renderer/js/row-menu.js; the tag manager's ⋮ uses
+    // the same one): toggles shut on the same chip, focus to the first item,
+    // arrows, Tab and a press outside close it, back on the chip after a
+    // choice (so a question the item stacks, Make a category, returns there).
     const items = [];
-    const item = (text, run) => {
-      const li = el('li');
-      li.setAttribute('role', 'none');
-      const b = el('button', 'video-options-tags__menu-item', text);
-      b.type = 'button';
-      b.setAttribute('role', 'menuitem');
-      b.tabIndex = -1;
-      b.addEventListener('click', () => {
-        // Back on the chip first: a question stacked by the item (Make a
-        // category) gives the focus back there, never to the page.
-        this.closeMenu({ focus: true });
-        run();
-      });
-      li.appendChild(b);
-      menu.appendChild(li);
-      items.push(b);
-    };
     if (typeof this.ctx.showVideosWithTag === 'function') {
-      item(t('videoOptions.tags.menu.showVideos'), () => this.ctx.showVideosWithTag(tag.key, tag));
+      items.push({ text: t('videoOptions.tags.menu.showVideos'), run: () => this.ctx.showVideosWithTag(tag.key, tag) });
     }
-    item(t('videoOptions.tags.menu.makeCategory'), () => this.makeCategory(tag));
-    item(t('videoOptions.tags.menu.remove'), () => this.removeTag(tag));
-
-    menu.addEventListener('keydown', (e) => {
-      const at = items.indexOf(document.activeElement);
-      let next = -1;
-      if (e.key === 'ArrowDown') next = (at + 1) % items.length;
-      else if (e.key === 'ArrowUp') next = (at - 1 + items.length) % items.length;
-      else if (e.key === 'Home') next = 0;
-      else if (e.key === 'End') next = items.length - 1;
-      else if (e.key === 'Tab') {
-        this.closeMenu({ focus: false });
-        return;
-      }
-      if (next >= 0) {
-        e.preventDefault();
-        items[next].focus();
-      }
+    items.push({ text: t('videoOptions.tags.menu.makeCategory'), run: () => this.makeCategory(tag) });
+    items.push({ text: t('videoOptions.tags.menu.remove'), run: () => this.removeTag(tag) });
+    const opened = openRowMenu({
+      opener: labelBtn,
+      host: labelBtn.closest('li') || labelBtn.parentElement,
+      items,
+      label: t('videoOptions.tags.menu.aria', { name: shownLabel(tag) }),
+      key: `vo-tags:${tag.key}`,
+      classes: { menu: 'video-options-tags__menu', item: 'video-options-tags__menu-item' },
     });
-    menu.addEventListener('focusout', (e) => {
-      if (this.menu?.el === menu && !menu.contains(e.relatedTarget) && e.relatedTarget !== labelBtn) {
-        this.closeMenu({ focus: false });
-      }
-    });
-    const onDown = (e) => {
-      if (this.menu?.el === menu && !menu.contains(e.target) && e.target !== labelBtn) this.closeMenu({ focus: false });
-    };
-    document.addEventListener('mousedown', onDown, true);
+    this.menuKey = opened ? tag.key : null;
+  }
 
-    labelBtn.setAttribute('aria-expanded', 'true');
-    labelBtn.closest('li')?.appendChild(menu);
-    this.menu = { el: menu, key: tag.key, labelBtn, off: () => document.removeEventListener('mousedown', onDown, true) };
-    items[0]?.focus();
+  /** Whether this section's chip menu is the one open (the module closes it on its own too). */
+  menuOpen() {
+    return this.menuKey != null && openRowMenuKey() === `vo-tags:${this.menuKey}`;
   }
 
   closeMenu({ focus = false } = {}) {
-    const menu = this.menu;
-    if (!menu) return;
-    this.menu = null;
-    menu.off();
-    menu.el.remove();
-    menu.labelBtn.setAttribute('aria-expanded', 'false');
-    if (focus && menu.labelBtn.isConnected) menu.labelBtn.focus();
+    const ours = this.menuOpen();
+    this.menuKey = null;
+    if (ours) closeRowMenu({ focus });
   }
 
   // ---- suggestions ----

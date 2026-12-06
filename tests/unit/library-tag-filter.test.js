@@ -341,3 +341,40 @@ describe('facetRows: the picker\'s rows of one facet', () => {
     expect(facetRows(rows, 'min', (r) => `${r.label} min`).length).toBe(3);
   });
 });
+
+// Xai's request 8 (2026-12-04): "not linked to EroScripts / no tags".
+const m = await import('../../renderer/js/library-tag-filter.js');
+describe('"EroScripts post" and "Tagged"', () => {
+  const A = { path: 'C:/v/a.mp4', funscriptPath: 'C:/v/a.funscript' };
+  const B = { path: 'C:/v/b.mp4', funscriptPath: 'C:/v/b.funscript' };
+  const C = { path: 'C:/v/c.mp4', funscriptPath: null };
+  const records = {
+    [A.path]: { tags: ['pov'], topicId: 1, scriptPath: A.funscriptPath, source: 'eroscripts', savedAt: 1 },
+    // A post about another script (Unpair, a swapped file): no link.
+    [B.path]: { tags: ['pov'], topicId: 2, scriptPath: 'C:/elsewhere/x.funscript', source: 'eroscripts', savedAt: 1 },
+  };
+
+  it('a post that applies to the video\'s script is a link; one naming another script is not', () => {
+    expect(m.videoHasPost(A, records)).toBe(true);
+    expect(m.videoHasPost(B, records)).toBe(false);
+    expect(m.videoHasPost(C, records)).toBe(false);
+    expect(m.videoHasPost(A, null)).toBe(false);
+  });
+
+  it('linked / unlinked / any (anything else is any); the order is kept', () => {
+    expect(m.applyPostFilter([A, B, C], 'linked', records)).toEqual([A]);
+    expect(m.applyPostFilter([A, B, C], 'unlinked', records)).toEqual([B, C]);
+    expect(m.applyPostFilter([A, B, C], 'any', records)).toEqual([A, B, C]);
+    expect(m.applyPostFilter([A, B, C], 'nonsense', records)).toEqual([A, B, C]);
+    expect(m.normalizeChoice('linked', m.POST_FILTERS)).toBe('linked');
+    expect(m.normalizeChoice(undefined, m.POST_FILTERS)).toBe('any');
+  });
+
+  it('tagged / untagged read the index: a video with no entry, or an empty one, has no tags', () => {
+    const index = new Map([[A.path, [{ key: 'content:pov' }]], [B.path, []]]);
+    expect(m.applyTaggedFilter([A, B, C], 'tagged', index)).toEqual([A]);
+    expect(m.applyTaggedFilter([A, B, C], 'untagged', index)).toEqual([B, C]);
+    expect(m.applyTaggedFilter([A, B, C], 'any', index)).toEqual([A, B, C]);
+    expect(m.applyTaggedFilter([A, B, C], 'untagged', null)).toEqual([A, B, C]);
+  });
+});

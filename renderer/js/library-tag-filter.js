@@ -189,6 +189,58 @@ export function tagFilterActive(state) {
     || list(state.categories).length > 0 || list(state.sources).length > 0;
 }
 
+// --- "EroScripts post" and "Tagged" (Xai's request 8, 2026-12-04) --------
+//
+// Two dropdowns in the Filters: videos with / without an EroScripts post
+// linked, and with / without any tag, to find the ones still to tag (Xai:
+// "not linked to EroScripts / no tags"). Session-only like the rest.
+
+/** 'any' (off), 'linked', 'unlinked'. */
+export const POST_FILTERS = Object.freeze(['any', 'linked', 'unlinked']);
+/** 'any' (off), 'tagged', 'untagged'. */
+export const TAGGED_FILTERS = Object.freeze(['any', 'tagged', 'untagged']);
+
+/** A value of one of the two, 'any' when it is not one. */
+export function normalizeChoice(value, choices) {
+  return list(choices).includes(value) ? value : 'any';
+}
+
+/**
+ * Is the video linked to an EroScripts post? Its `library.scriptTags`
+ * record, read as the tags read it (video-options-model.js
+ * eroscriptsRecordForTags): one naming another script, or an automatic
+ * guess of a creator's hub topic, is no link.
+ */
+export function videoHasPost(video, scriptTags) {
+  if (!video || typeof video.path !== 'string' || !isPlainObject(scriptTags)) return false;
+  if (!Object.prototype.hasOwnProperty.call(scriptTags, video.path)) return false;
+  const rec = eroscriptsRecordForTags(recordWithScriptPath(scriptTags[video.path], video.path), video.funscriptPath || null);
+  return isPlainObject(rec);
+}
+
+/** Keep the videos with ('linked') or without ('unlinked') a post; 'any' keeps all. */
+export function applyPostFilter(videos, mode, scriptTags) {
+  if (!Array.isArray(videos)) return [];
+  const m = normalizeChoice(mode, POST_FILTERS);
+  if (m === 'any') return videos.slice();
+  const want = m === 'linked';
+  return videos.filter((v) => videoHasPost(v, scriptTags) === want);
+}
+
+/**
+ * Keep the videos with ('tagged') or without ('untagged') any tag, as the
+ * one tag index has them (hidden tags gone; FunSync's categories are not
+ * tags). 'any' keeps all.
+ */
+export function applyTaggedFilter(videos, mode, index) {
+  if (!Array.isArray(videos)) return [];
+  const m = normalizeChoice(mode, TAGGED_FILTERS);
+  if (m === 'any') return videos.slice();
+  const tags = index instanceof Map ? index : new Map();
+  const want = m === 'tagged';
+  return videos.filter((v) => (list(tags.get(v?.path)).length > 0) === want);
+}
+
 /**
  * Keep the videos the Tags filter lets through. Order is kept; the same
  * objects come back in a new array.

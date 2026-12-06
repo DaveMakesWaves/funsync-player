@@ -22,7 +22,7 @@
 export const PER_VIDEO_SETTING_KEYS = Object.freeze([
   'associations', 'manualVariants', 'manualVRType', 'vrFlatten', 'vrFormat',
   'customThumbnails', 'resumePositions', 'scriptTags', 'userTags', 'hiddenTags',
-  'syncOffsets', 'subtitleAssociations', 'preferredVariants', 'disabledVideos',
+  'syncOffsets', 'subtitleAssociations', 'preferredVariants', 'disabledVideos', 'playCounts',
 ]);
 
 const fold = (p) => String(p || '').replace(/\//g, '\\').toLowerCase();

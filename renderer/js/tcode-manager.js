@@ -11,9 +11,9 @@
 const PRECISION_LIMITS = { 3: 999, 4: 9999 };
 
 // How long a stop's rest frame (UDP / WebSocket) takes to bring the position
-// axes to the middle: the same as the Go home button (tcode-sync.js
-// GO_HOME_MOVE_MS), slow enough for L0 and every rotation across half their
-// travel at once.
+// axes to where they rest (the middle of their limits, claimRestSource): the
+// same as the Go home button (tcode-sync.js GO_HOME_MOVE_MS), slow enough for
+// L0 and every rotation across half their travel at once.
 export const REST_MOVE_MS = 2000;
 
 export class TCodeManager {
@@ -31,6 +31,10 @@ export class TCodeManager {
     // axis -> { from, to, at, ms }: moving from `from` to `to` over `ms`
     // from `at` (performance.now). ms 0 = a bare frame (as fast as it goes).
     this._axisMoves = new Map();
+
+    // Where a stop's rest frame puts each position axis (claimRestSource):
+    // axis -> 0-100, or null for "the middle of its travel".
+    this._restSource = null;
 
     // Callbacks
     this.onConnect = null;
@@ -52,6 +56,37 @@ export class TCodeManager {
     if (!(m.ms > 0)) return m.to;
     const f = Math.min(1, Math.max(0, (now - m.at) / m.ms));
     return m.from + (m.to - m.from) * f;
+  }
+
+  /**
+   * Who says where a stop's rest frame puts each position axis: the sync
+   * engine that holds the user's axis limits (TCodeSync.restPosition, the
+   * middle of the travel the limits allow; wireless12xy #510: over UDP every
+   * pause sent the axes to the middle of their whole travel, outside the
+   * limits). The first claim stands, so the app's video engine, made first,
+   * keeps it when the script player makes its own engines on this manager
+   * (they share its settings, TCodeSync.adoptAxisSettings). With none, or
+   * for an axis it gives null for (switched off), the middle of the travel.
+   *
+   * @param {(axis: string) => (number|null)} fn
+   * @returns {boolean} whether this claim took it
+   */
+  claimRestSource(fn) {
+    if (this._restSource || typeof fn !== 'function') return false;
+    this._restSource = fn;
+    return true;
+  }
+
+  /** Where the rest frame puts `axis` (0-100). */
+  _restValue(axis) {
+    let v = null;
+    try { v = this._restSource ? this._restSource(axis) : null; } catch { v = null; }
+    return Number.isFinite(v) ? Math.max(0, Math.min(100, v)) : 50;
+  }
+
+  /** A 0-100 value as this precision's T-Code digits (50 -> `500` / `5000`). */
+  _valueDigits(pct) {
+    return String(Math.round(pct / 100 * this._valueMax)).padStart(this._precision, '0');
   }
 
   /** Record a move sent to an axis (for estimatePosition). */
@@ -238,9 +273,7 @@ export class TCodeManager {
     const now = performance.now();
     for (const [axis, value] of Object.entries(axisValues)) {
       const clamped = Math.max(0, Math.min(100, value));
-      const tcodeVal = Math.round(clamped / 100 * this._valueMax);
-      const valStr = String(tcodeVal).padStart(this._precision, '0');
-      let cmd = `${axis}${valStr}`;
+      let cmd = `${axis}${this._valueDigits(clamped)}`;
       const iv = (axisIntervals && axisIntervals[axis] != null) ? axisIntervals[axis] : durationMs;
       if (iv && iv > 0) {
         cmd += `I${Math.round(iv)}`;
@@ -259,13 +292,15 @@ export class TCodeManager {
    * still emit `DSTOP\n` because OSR2/SR6 builds recognise it as a
    * shorthand. For MFP-protocol consumers (WebSocket → restim, Howl,
    * etc.) DSTOP is non-standard — they expect axis values — so we ALSO
-   * send a rest frame: position axes (A0, the valve, included) glide to the
-   * middle over REST_MOVE_MS, intensity axes go to zero at once.
+   * send a rest frame: position axes (A0, the valve, included) glide to
+   * where they rest over REST_MOVE_MS (the middle of the user's limits, from
+   * the rest source; the middle of the travel without one), intensity axes
+   * go to zero at once.
    * Sending both is
    * harmless on the firmware side (the second frame wins; DSTOP just
    * acts as a hint).
    *
-   * @returns {string[]} the position axes the rest frame sent to the middle
+   * @returns {string[]} the position axes the rest frame sent to rest
    *   (none over serial), so the sync engine's next play moves them from there
    *   at the script's pace instead of a one-tick snap (tcode-sync.js).
    */
@@ -285,7 +320,6 @@ export class TCodeManager {
     // (interval-less) 50% frame makes the device slam to center at full speed —
     // the "violent jump on pause" OSR2+ users reported. So skip it on serial.
     if (this._transportKind === 'serial') return [];
-    const mid = String(Math.round(this._valueMax / 2)).padStart(this._precision, '0');
     const off = '0'.padStart(this._precision, '0');
     // Position axes centre; intensity axes go to ZERO. A "neutral" frame that
     // parks V0 at 50% is a stop that leaves the device running at half power.
@@ -299,13 +333,17 @@ export class TCodeManager {
     // every pause, the jump serial had before 2026-08-01 (FT-095, Dave
     // 2026-11-20: "make the pause frame a slow move"). MFP-style consumers
     // read the interval like any MultiFunPlayer frame.
+    // "The middle" is the middle of each axis's own limits (the rest source,
+    // wireless12xy #510): an SR6's R2 set to 60-80 used to be sent to 50 on
+    // every pause, and an L0 limited to 0-40 to 50, outside its limits.
     const positionAxes = ['L0', 'L1', 'L2', 'R0', 'R1', 'R2', 'A0'];
     const intensityAxes = ['V0', 'V1', 'A1', 'A2'];
+    const rest = positionAxes.map((a) => [a, this._restValue(a)]);
     this.send([
-      ...positionAxes.map((a) => `${a}${mid}I${REST_MOVE_MS}`),
+      ...rest.map(([a, v]) => `${a}${this._valueDigits(v)}I${REST_MOVE_MS}`),
       ...intensityAxes.map((a) => `${a}${off}`),
     ].join(' ') + '\n');
-    for (const a of positionAxes) this._recordMove(a, 50, REST_MOVE_MS, now);
+    for (const [a, v] of rest) this._recordMove(a, v, REST_MOVE_MS, now);
     return positionAxes;
   }
 

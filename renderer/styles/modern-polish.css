@@ -88,7 +88,16 @@
 :root[data-style="modern"] .settings-panel__rail-group:focus-visible,
 :root[data-style="modern"] .settings-panel__search-input:focus-visible,
 :root[data-style="modern"] .settings-panel__search-clear:focus-visible,
-:root[data-style="modern"] .settings-panel__area-note-btn:focus-visible {
+:root[data-style="modern"] .settings-panel__area-note-btn:focus-visible,
+:root[data-style="modern"] .tag-manager__find:focus-visible,
+:root[data-style="modern"] .bulk-tags__input:focus-visible,
+:root[data-style="modern"] .modal-list-item:focus-visible,
+:root[data-style="modern"] .row-menu__item:focus-visible,
+:root[data-style="modern"] .row-menu-btn:focus-visible,
+:root[data-style="modern"] .dialog-tab:focus-visible,
+:root[data-style="modern"] .es-tool__select:focus-visible,
+:root[data-style="modern"] .es-seg__btn:focus-visible,
+:root[data-style="modern"] .library__tag-manage:focus-visible {
   outline: none;
   box-shadow: 0 0 0 2px var(--polish-ring);
 }
@@ -102,10 +111,20 @@
 :root[data-style="modern"] .settings-panel__input:focus,
 :root[data-style="modern"] .library__search-input:focus,
 :root[data-style="modern"] .settings-panel__search-input:focus,
-:root[data-style="modern"] .eroscripts-panel__input:focus {
+:root[data-style="modern"] .eroscripts-panel__input:focus,
+:root[data-style="modern"] .es-taginput:focus-within {
   border-color: var(--border-strong);
   box-shadow: 0 0 0 2px var(--polish-ring);
 }
+/* A Filters field that filters (the Library's and the EroScripts tab's): an
+   active filter, so neutral as the chips are; brighter and bolder, not red. */
+:root[data-style="modern"] .es-tool__select--set,
+:root[data-style="modern"] .es-tool__tags--set,
+:root[data-style="modern"] .es-tool__tags--hide.es-tool__tags--set {
+  border-color: var(--border-strong);
+  color: var(--text-primary);
+}
+:root[data-style="modern"] .es-tool__select--set { font-weight: 600; }
 /* The current Settings area: the red bar marks it, the words stay white. */
 :root[data-style="modern"] .settings-panel__rail-item--active {
   color: var(--text-primary);

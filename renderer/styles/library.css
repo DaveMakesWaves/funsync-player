@@ -1584,6 +1584,12 @@
   opacity: 0.4;
   cursor: not-allowed;
 }
+/* A disabled choice never looks chosen (the v0.12.0 design review: Device
+   speed's "Scripts it can play" kept the selected tint while it was off). */
+.library__picker-item:has(input:checked:disabled) {
+  background: transparent;
+  color: var(--text-primary);
+}
 
 /* === Active-filter chip strip ===
  * Sits below the library header (and below the breadcrumb when
@@ -2364,43 +2370,69 @@
   min-width: 0;
 }
 
-/* The arrow is a button for the row's other direction (forum #477), boxed
-   so it reads as something to click on its own. */
-.library__sort-arrow {
+/* Both directions of a row as two buttons, the row's current order pressed
+   (forum #477; the v0.12.0 design review replaced one arrow that meant "the
+   other way"). 30 px squares: as big as a menu row allows. */
+/* The sort menu grows to fit its words on one line beside the arrows (they
+   wrapped at the 220 px it shrank to); 440 px holds the longest label in any
+   of the 8 languages (French, 40 characters). */
+.library__picker-pop:has(> .library__picker-item--sort) {
+  max-width: 440px;
+}
+.library__picker-item--sort .library__picker-item-label {
+  flex: 1;
+  white-space: nowrap;
+}
+
+.library__sort-dirs {
   flex-shrink: 0;
+  display: inline-flex;
+  gap: 4px;
+  margin: -4px 0;
+}
+
+.library__sort-dir {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  min-width: 26px;
-  height: 22px;
-  padding: 0 4px;
-  margin: -2px 0;
-  border: 1px solid var(--border-strong);
-  border-radius: 5px;
+  width: 30px;
+  height: 30px;
+  padding: 0;
+  border: 1px solid var(--border-subtle);
+  border-radius: 6px;
   background: transparent;
-  color: var(--text-secondary);
+  color: var(--text-muted);
   font: inherit;
-  font-size: 12px;
+  font-size: 14px;
   line-height: 1;
   cursor: pointer;
 }
 
-.library__sort-arrow:hover {
-  border-color: var(--accent);
-  color: var(--accent);
+.library__sort-dir:hover:not(:disabled) {
+  border-color: var(--border-strong);
+  color: var(--text-primary);
 }
 
-.library__sort-arrow:focus-visible {
+.library__sort-dir:focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: 1px;
 }
 
-.library__sort-arrow:disabled {
+.library__sort-dir:disabled {
   cursor: not-allowed;
+  opacity: 0.5;
 }
 
-/* The selected row's arrow in the accent, as its wording. */
-.library__picker-item--selected .library__sort-arrow {
+/* The row's own order: pressed. On the chosen row it is the sort in use, so
+   it takes the accent ("on"), as the row's wording does. */
+.library__sort-dir[aria-pressed="true"] {
+  border-color: var(--border-strong);
+  background: var(--surface-overlay);
+  color: var(--text-primary);
+}
+
+.library__picker-item--selected .library__sort-dir[aria-pressed="true"] {
+  border-color: var(--accent);
   color: var(--accent);
 }
 
@@ -2425,111 +2457,34 @@
   contain-intrinsic-size: auto 72px;
 }
 
-/* === Tags filter (P1, Round 3, 2026-11-18) ===
- * The Filters picker's "Tags" section: a find box, then one fieldset per
- * facet (Category, the tag facets, "Tags from") of checkbox rows with a
- * count. The picker scrolls once the Tags rows make it tall. */
+/* === The Filters popover (the v0.12.0 design review; Xai 2026-12-04) ===
+ * The EroScripts tab's Filters, the same parts: a grid of labelled
+ * dropdowns (`es-tool`, eroscripts.css; shared rules there), then Tags with
+ * its two tag boxes. It scrolls once it is taller than the window allows. */
 .library__picker-pop--filters {
   max-height: min(70vh, 640px);
   overflow-y: auto;
-  max-width: 340px;
 }
-/* All / Any (forum #486): one row, the label then the two choices. */
-.library__picker-options.library__tag-mode {
-  flex-direction: row;
+/* A field hidden until a choice needs it (Device speed's), or not in use
+   (Stash's while Stash is off): `es-tool` is a flex box, so say it. */
+.library__filter[hidden],
+.library__speedfit-hint[hidden] { display: none; }
+.library__filter--wide { grid-column: 1 / -1; }
+/* Tags: its title, All / Any and "Manage tags…" on one row. */
+.library__tags-head {
+  display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 2px 10px;
-  margin-bottom: 8px;
+  gap: 6px 8px;
 }
-.library__tag-mode-label {
-  font-size: 12px;
-  color: var(--text-secondary);
-}
-.library__tag-find {
-  width: 100%;
-  box-sizing: border-box;
-  min-height: 32px;
-  padding: 6px 10px;
-  border-radius: 6px;
-  border: 1px solid var(--border-strong);
-  background: var(--surface-card);
-  color: var(--text-primary);
-  font: inherit;
-  font-size: 13px;
-}
-.library__tag-find:focus-visible {
-  outline: 2px solid var(--accent);
-  outline-offset: 1px;
-}
-.library__tag-groups {
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-}
-.library__tag-facet {
-  border: 0;
-  margin: 0;
-  padding: 0;
-  min-width: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-}
-.library__tag-facet-title {
-  padding: 0;
-  margin: 0 0 2px;
-  font-size: 12px;
-  font-weight: 600;
-  color: var(--text-secondary);
-}
+.library__tags-head .library__picker-section-title { margin: 0; margin-right: auto; }
+.library__picker-section--tags { gap: 10px; }
 .library__picker-item input[type="checkbox"] {
   width: 16px;
   height: 16px;
   accent-color: var(--accent);
   margin: 0;
   flex-shrink: 0;
-}
-.library__tag-option-label {
-  flex: 1 1 auto;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.library__tag-option-count {
-  flex-shrink: 0;
-  font-size: 12px;
-  color: var(--text-secondary);
-  font-variant-numeric: tabular-nums;
-}
-/* "includes N sub-tags" (Stash's sub-tags, opt-in): quieter than the tag. */
-.library__tag-option-subtags {
-  flex-shrink: 0;
-  font-size: 11px;
-  color: var(--text-secondary);
-}
-.library__tag-category-mark {
-  flex-shrink: 0;
-}
-.library__tag-show-all {
-  align-self: flex-start;
-  min-height: 32px;
-  padding: 4px 10px;
-  border: 0;
-  border-radius: 6px;
-  background: transparent;
-  color: var(--accent);
-  font: inherit;
-  font-size: 12px;
-  cursor: pointer;
-}
-.library__tag-show-all:hover {
-  background: var(--surface-overlay);
-}
-.library__tag-show-all:focus-visible {
-  outline: 2px solid var(--accent);
-  outline-offset: 1px;
 }
 .library__tag-note {
   margin: 0;
@@ -2828,28 +2783,7 @@
   margin-top: 8px;
 }
 
-/* Device speed in the Filters picker (forum #486). */
-.library__speedfit-show {
-  margin-top: 6px;
-}
-.library__picker-item.library__speedfit-percent {
-  gap: 8px;
-}
-.library__speedfit-percent-input {
-  width: 64px;
-  min-height: 28px;
-  padding: 2px 6px;
-  border-radius: 6px;
-  border: 1px solid var(--border-strong);
-  background: var(--surface-card);
-  color: var(--text-primary);
-  font: inherit;
-  font-size: 13px;
-}
-.library__speedfit-percent-input:disabled,
-.library__speedfit-show input:disabled + span {
-  opacity: 0.5;
-}
+/* Device speed in the Filters (forum #486): its note, under its fields. */
 .library__speedfit-hint {
   margin: 4px 0 0;
   font-size: 12px;
@@ -2859,17 +2793,22 @@
 /* The tag manager (forum #486): Filters > Tags and Settings open it
    (renderer/components/tag-manager-modal.js). */
 .library__tag-manage {
-  margin-top: 10px;
-  align-self: flex-start;
-  background: none;
-  border: none;
-  padding: 2px 0;
-  color: var(--accent);
+  /* The Library's header buttons (.library__picker-btn), at the dropdowns'
+     30 px: a button, not a link at the foot of a list (design review). */
+  display: inline-flex;
+  align-items: center;
+  height: 30px;
+  padding: 0 10px;
+  border-radius: 6px;
+  border: 1px solid var(--border-subtle);
+  background: var(--surface-overlay);
+  color: var(--text-primary);
   font: inherit;
-  font-size: 13px;
+  font-size: 12px;
   cursor: pointer;
+  white-space: nowrap;
 }
-.library__tag-manage:hover { text-decoration: underline; }
+.library__tag-manage:hover { border-color: var(--border-strong); }
 .library__tag-manage:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .tag-manager__body {
   display: flex;
@@ -2877,6 +2816,7 @@
   gap: 8px;
   min-width: min(620px, 86vw);
 }
+.modal-panel.tag-manager { max-width: min(760px, 94vw); }
 .tag-manager__intro,
 .tag-manager__note,
 .tag-manager__empty {
@@ -2884,8 +2824,12 @@
   font-size: 12px;
   color: var(--text-secondary);
 }
+.tag-manager__empty { padding: 8px 10px; }
 .tag-manager__find {
+  width: 100%;
+  box-sizing: border-box;
   min-height: 32px;
+  margin-bottom: 8px;
   padding: 6px 10px;
   border-radius: 6px;
   border: 1px solid var(--border-strong);
@@ -2898,56 +2842,48 @@
   outline: 2px solid var(--accent);
   outline-offset: 1px;
 }
-.tag-manager__heading {
-  margin: 8px 0 0;
-  font-size: 13px;
-  font-weight: 600;
+/* ONE scroll area: the tab on screen (the v0.12.0 design review: three lists
+   each scrolling on its own, the last one row tall). */
+.tag-manager__scroll {
+  max-height: 52vh;
+  overflow-y: auto;
+  padding-right: 2px;
 }
 .tag-manager__list {
   list-style: none;
   margin: 0;
   padding: 0;
-  max-height: 44vh;
-  overflow-y: auto;
   display: flex;
   flex-direction: column;
   gap: 2px;
 }
-.tag-manager__row {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) auto auto auto auto auto auto;
-  align-items: center;
-  gap: 6px;
-  padding: 3px 6px;
+/* A row: name, group, count, ⋮ (renderer/js/row-menu.js); the menu opens
+   under its row, so the row is the menu's position. */
+.tag-manager__row,
+.tag-manager__alias,
+.tag-manager__hidden {
+  position: relative;
+  min-height: 40px;
+  padding: 2px 4px 2px 10px;
   border-radius: 6px;
 }
-/* The rows share ONE set of columns (subgrid), so each button sits under the
-   same button above it whatever its words; each row sized its own, and the
-   rows went out of line where one said "Remove from all" (German, manual
-   test 2026-12-04). Wider than a plain dialog: four buttons in German left
-   a tag name about 12 letters. */
-.modal-panel.tag-manager { max-width: min(920px, 94vw); }
-.tag-manager__list:has(> .tag-manager__row) {
+.tag-manager__row {
   display: grid;
-  grid-template-columns: minmax(8em, 1fr) auto auto auto auto auto auto;
-  column-gap: 6px;
-}
-.tag-manager__list:has(> .tag-manager__row) > * { grid-column: 1 / -1; }
-.tag-manager__list:has(> .tag-manager__row) > .tag-manager__row {
-  grid-template-columns: subgrid;
+  grid-template-columns: minmax(0, 1fr) auto auto 36px;
+  align-items: center;
+  gap: 12px;
 }
 .tag-manager__alias,
 .tag-manager__hidden {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 8px;
-  padding: 3px 6px;
+  gap: 12px;
 }
 .tag-manager__row:hover,
 .tag-manager__alias:hover,
 .tag-manager__hidden:hover {
-  background: var(--surface-hover, var(--bg-tertiary));
+  background: var(--surface-overlay);
 }
 .tag-manager__name {
   overflow: hidden;
@@ -2959,12 +2895,6 @@
   font-size: 12px;
   color: var(--text-secondary);
   white-space: nowrap;
-}
-.tag-manager__row .modal-btn,
-.tag-manager__alias .modal-btn,
-.tag-manager__hidden .modal-btn {
-  padding: 3px 8px;
-  font-size: 12px;
 }
 .tag-manager__pick {
   width: 100%;

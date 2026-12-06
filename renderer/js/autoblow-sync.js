@@ -6,14 +6,17 @@ import {
   isPictureStarved, isProxyStall, proxyStallAgeMs, ProgressWatch,
   StallGrace, STALL_RESYNC_MS, stallSummary,
 } from './playback-stall.js';
+import { composeParkedScript, parkedJumpTarget, parkedRejumpEveryMs, parkedKey } from './autoblow-park.js';
 
 export class AutoblowSync {
   /**
    * @param {object} opts
    * @param {import('./video-player.js').VideoPlayer} opts.videoPlayer
    * @param {import('./autoblow-manager.js').AutoblowManager} opts.autoblowManager
+   * @param {() => Array<{feature: string, content: string, once?: boolean, cutoff?: object|null}>} [opts.parkedPatterns]
+   *   X's and Z's patterns to park after the video in its upload (autoblow-park.js); none without it
    */
-  constructor({ videoPlayer, autoblowManager }) {
+  constructor({ videoPlayer, autoblowManager, parkedPatterns = null }) {
     this.player = videoPlayer;
     this.autoblow = autoblowManager;
     this._active = false;
@@ -76,6 +79,31 @@ export class AutoblowSync {
     this._videoContent = null;
     this._patternOwner = null;
 
+    // Parked patterns (xander4367 #503 / #505, his log 2026-12-04;
+    // autoblow-park.js): the video's upload carries X's and Z's patterns
+    // after the video's end, so a press starts the device there and the
+    // release starts it back at the video's time, with no upload at either.
+    // `_parked` is the slots of the script now on the device (null when a
+    // pattern upload replaced it), `_onDevice` what that is ('video': the
+    // video's script, parked patterns or not; 'pattern'), `_videoDirty` a
+    // video upload kept during a hold (the device has an older one).
+    this._parkedSource = typeof parkedPatterns === 'function' ? parkedPatterns : null;
+    this._videoEndMs = null;
+    this._parked = null;
+    this._onDevice = null;
+    this._videoDirty = false;
+    this._parkTimer = null;
+    this._setInterval = (fn, ms) => setInterval(fn, ms);
+    this._clearInterval = (id) => clearInterval(id);
+    this._wallNow = () => Date.now();
+
+    // A release putting the video's script back, until the engine runs
+    // again (start()). xander4367's log, 2026-12-04: Z pressed while X's
+    // release was still re-uploading the video's script found the engine
+    // stopped and no hold to take over, so its release put nothing back and
+    // the script never came back. A hold begun meanwhile takes this on.
+    this._restoreOwed = false;
+
     // Callbacks
     this.onSyncStatus = null;
   }
@@ -83,6 +111,7 @@ export class AutoblowSync {
   start() {
     if (this._active) return;
     this._active = true;
+    this._restoreOwed = false;
     this._held = null;
     this._grace.end();
     this._bindVideoEvents();
@@ -105,6 +134,8 @@ export class AutoblowSync {
   stop() {
     this._active = false;
     this._scriptReady = false;
+    this._restoreOwed = false;
+    this._clearParkTimer();
     this._endStall('stop');   // a grace timer never acts after this (FN-05)
     this._held = null;
     this._pauseGen++;   // a start still in flight re-sends this stop
@@ -120,20 +151,69 @@ export class AutoblowSync {
    * @param {string} funscriptContent — raw JSON
    * @returns {boolean} success
    */
-  async uploadScript(funscriptContent) {
+  async uploadScript(funscriptContent, { videoEndMs } = {}) {
     this._videoContent = funscriptContent;
+    // Not given: this engine's player says (this window's video). Given but
+    // unknown (0, NaN: a headset or phone that has not said yet): nothing
+    // is parked, as the patterns must start after the whole video.
+    this._videoEndMs = videoEndMs === undefined ? undefined
+      : (Number.isFinite(videoEndMs) && videoEndMs > 0 && videoEndMs !== Infinity ? videoEndMs : null);
     if (this._patternOwner) {
       // A pattern has the device: this script goes up on the pattern's
       // release (endPatternHold). Not ready meanwhile, so nothing starts the
       // pattern at video time; a start() is held by app.js's gate.
       this._scriptReady = false;
+      this._videoDirty = true;
       console.log('[AutoblowSync] a pattern has the device — the video script is kept for its release');
       return true;
     }
-    const ok = await this._sendUpload(funscriptContent);
+    // This load starts the engine itself: nothing is owed any more.
+    this._restoreOwed = false;
+    return this._uploadVideo();
+  }
+
+  /**
+   * The video's script up on the device, with X's and Z's patterns parked
+   * after it when they can be (autoblow-park.js).
+   * @returns {Promise<boolean>} false when it failed or a newer upload superseded it
+   */
+  async _uploadVideo() {
+    const composed = this._composeVideo();
+    const ok = await this._sendUpload(composed ? composed.content : this._videoContent);
     if (ok === null) return false;   // superseded: not this upload's device
     this._scriptReady = ok;
+    if (ok) {
+      this._onDevice = 'video';
+      this._videoDirty = false;
+      this._parked = composed ? composed.slots : null;
+      if (composed) {
+        const where = Object.entries(composed.slots).map(([f, sl]) => `${f} at ${Math.round(sl.startMs / 1000)} s (${sl.points} points)`).join(', ');
+        console.log(`[AutoblowSync] patterns parked after the video: ${where}`);
+      }
+    }
     return ok;
+  }
+
+  /** The video's script with the patterns parked after it, or null (nothing to park, or the video's length unknown). */
+  _composeVideo() {
+    if (!this._parkedSource || !this._videoContent) return null;
+    let endMs = this._videoEndMs;
+    if (endMs === undefined) {
+      const d = Number(this.player?.duration);
+      endMs = Number.isFinite(d) && d > 0 ? Math.round(d * 1000) : null;
+    }
+    if (endMs == null) return null;
+    let patterns = [];
+    try { patterns = this._parkedSource() || []; } catch (err) {
+      console.warn('[AutoblowSync] the parked patterns could not be read:', err?.message || err);
+      return null;
+    }
+    try {
+      return composeParkedScript(this._videoContent, patterns, { videoEndMs: endMs });
+    } catch (err) {
+      console.warn('[AutoblowSync] the patterns could not be parked:', err?.message || err);
+      return null;
+    }
   }
 
   /**
@@ -178,7 +258,11 @@ export class AutoblowSync {
    * @returns {{wasActive: boolean}} the hold's token (endPatternHold)
    */
   beginPatternHold({ stopDevice = true } = {}) {
-    const token = { wasActive: this._active };
+    // A release still putting the video's script back owes it to the video:
+    // this hold takes that on (its release puts it back).
+    const token = { wasActive: this._active || this._restoreOwed };
+    this._restoreOwed = false;
+    this._clearParkTimer();
     if (this._active) {
       if (stopDevice) this.stop();
       else this._letGo();
@@ -216,7 +300,82 @@ export class AutoblowSync {
   async uploadPattern(content) {
     const ok = await this._sendUpload(content);
     this._scriptReady = false;
+    if (ok === true) {
+      // The pattern replaced the video's script (and what was parked with it).
+      this._onDevice = 'pattern';
+      this._parked = null;
+    } else if (ok === false) {
+      // A failed upload: what the cloud holds now is not known, so the
+      // release sends the video's script again.
+      this._onDevice = null;
+      this._parked = null;
+    }
     return ok === true;
+  }
+
+  /**
+   * The parked slot for X ('orgasm') or Z ('edge') when the script on the
+   * device has this very pattern parked (`key`: autoblow-park.js
+   * parkedKey), else null (it goes up at the press).
+   */
+  parkedSlot(feature, key) {
+    if (this._onDevice !== 'video' || this._videoDirty) return null;
+    const slot = this._parked?.[feature];
+    return slot && slot.key === key ? slot : null;
+  }
+
+  /** parkedSlot for a pattern as the press has it (its content, loop or ending, the limit). */
+  parkedSlotFor(feature, content, { once = false, cutoff = null } = {}) {
+    return this.parkedSlot(feature, parkedKey(content, { once, cutoff }));
+  }
+
+  /** Whether something is parked for X ('orgasm') or Z ('edge') in the script on the device. */
+  hasParked(feature) {
+    return !!this._parked?.[feature];
+  }
+
+  /**
+   * Start the device on a parked pattern for this hold: no upload. A hold
+   * longer than the parked pattern is started again before it runs out, in
+   * phase (autoblow-park.js parkedJumpTarget).
+   * @returns {Promise<boolean>} false when the hold is no longer this token's
+   */
+  async playParked(token, slot) {
+    if (!token || this._patternOwner !== token) return false;
+    token.parked = slot;
+    const t0 = this._wallNow();
+    await this.autoblow.syncStart(slot.startMs);
+    if (this._patternOwner !== token) return false;
+    this._clearParkTimer();
+    this._parkTimer = { token, id: this._setInterval(() => {
+      if (this._patternOwner !== token) { this._clearParkTimer(); return; }
+      Promise.resolve(this.autoblow.syncStart(parkedJumpTarget(slot, this._wallNow() - t0))).catch(() => {});
+    }, parkedRejumpEveryMs(slot)) };
+    return true;
+  }
+
+  _clearParkTimer() {
+    if (!this._parkTimer) return;
+    this._clearInterval(this._parkTimer.id);
+    this._parkTimer = null;
+  }
+
+  /** A release's put-back that has not finished: a new hold takes it on (beginPatternHold). */
+  get restoreOwed() { return this._restoreOwed; }
+
+  /**
+   * Put the video's script back when a release still owes it and nothing
+   * else has the device (a failed put-back retried, a play after one;
+   * app.js). The engine is the caller's to start.
+   * @returns {Promise<boolean>} true when the video's script is on the device
+   */
+  async restoreVideo() {
+    if (!this._restoreOwed || this._patternOwner || this._active || !this._videoContent) return false;
+    if (this._onDevice === 'video' && !this._videoDirty) {
+      this._scriptReady = true;
+      return true;
+    }
+    return this._uploadVideo();
   }
 
   /**
@@ -233,14 +392,23 @@ export class AutoblowSync {
   async endPatternHold(token, { restore = true } = {}) {
     if (!token || this._patternOwner !== token) return false;
     this._patternOwner = null;
+    this._clearParkTimer();
     if (!(restore || this._active) || !this._videoContent) {
       this._scriptReady = false;
       return false;
     }
-    const ok = await this._sendUpload(this._videoContent);
-    if (ok === null) return false;   // a newer upload owns the device
-    this._scriptReady = ok;
-    if (ok && this._active && !this.player.paused && !isPictureStarved(this.player.video)) {
+    // Owed until the engine runs again: a press meanwhile takes it on.
+    this._restoreOwed = !this._active;
+    let ok;
+    if (this._onDevice === 'video' && !this._videoDirty) {
+      // A parked pattern played: the video's script never left the device.
+      this._scriptReady = true;
+      ok = true;
+    } else {
+      ok = await this._uploadVideo();
+      if (!ok) return false;   // failed, or a newer upload owns the device
+    }
+    if (this._active && !this.player.paused && !isPictureStarved(this.player.video)) {
       this._sendStart(this.player.currentTime * 1000);
       this._emitStatus('synced');
     }

@@ -182,6 +182,7 @@ const storedState = loadFilterState();
 // (which splits on ':') is untouched.
 const SORT_FIELDS = [
   { field: 'name',      defaultDir: 'asc' },
+  { field: 'filePath',  defaultDir: 'asc' },
   { field: 'dateAdded', defaultDir: 'desc' },
   { field: 'duration',  defaultDir: 'asc' },
   { field: 'avgSpeed',  defaultDir: 'desc' },
@@ -193,6 +194,8 @@ const SORT_FIELDS = [
 const SORT_LABELS = {
   'name:asc': 'webRemote.sortSheet.nameAsc',
   'name:desc': 'webRemote.sortSheet.nameDesc',
+  'filePath:asc': 'webRemote.sortSheet.filePathAsc',
+  'filePath:desc': 'webRemote.sortSheet.filePathDesc',
   'dateAdded:desc': 'webRemote.sortSheet.dateAddedDesc',
   'dateAdded:asc': 'webRemote.sortSheet.dateAddedAsc',
   'duration:asc': 'webRemote.sortSheet.durationAsc',
@@ -259,21 +262,25 @@ function syncSortSheet() {
     const dir = uiState.sortDirs[field] || DEFAULT_SORT_DIRS[field] || 'asc';
     const row = input.closest('.sheet__option');
     const labelEl = row?.querySelector('.sheet__option-label');
-    const arrowEl = row?.querySelector('.sheet__option-arrow');
     const selected = field === curField;
 
     input.checked = selected;
     if (labelEl) labelEl.textContent = t(SORT_LABELS[`${field}:${dir}`]);
-    if (arrowEl) arrowEl.textContent = dir === 'asc' ? '↑' : '↓';
     row?.classList.toggle('sheet__option--selected', selected);
+    // Both orders as buttons, each named by its own order, the row's current
+    // one pressed (the desktop's sort menu does the same; the v0.12.0 design
+    // review: one arrow meaning "the other way" read either way round).
+    for (const b of row?.querySelectorAll('.sheet__option-dir') || []) {
+      const key = SORT_LABELS[`${field}:${b.dataset.dir}`];
+      if (key) b.setAttribute('aria-label', t(key));
+      b.setAttribute('aria-pressed', String(b.dataset.dir === dir));
+    }
     // Only the selected row flips on tap, so only it advertises that.
     if (row) {
       const flipped = SORT_LABELS[`${field}:${dir === 'asc' ? 'desc' : 'asc'}`];
       row.setAttribute('aria-label', selected && flipped
         ? t('webRemote.sortSheet.switchTo', { order: t(flipped) })
         : t(SORT_LABELS[`${field}:${dir}`]));
-      // The arrow button is the other direction on every row (forum #477).
-      if (arrowEl && flipped) arrowEl.setAttribute('aria-label', t('webRemote.sortSheet.switchTo', { order: t(flipped) }));
     }
   }
 }
@@ -1686,21 +1693,22 @@ for (const group of document.querySelectorAll('.sheet__options')) {
   // synthetic click to its control which bubbles back up, so a row-mounted
   // handler would run twice and the flip would undo itself.
   if (key === 'sort') {
-    // The arrow button: that field in the other direction, in one tap
-    // (Eroto, forum #477, 2026-12-03: "just open the menu and tap the down
-    // arrow"). Another field's arrow is a pick (the sheet closes, as picking
-    // its row does); the chosen row's arrow flips it and the sheet stays
-    // open, as tapping that row again does. Inside the label, a button's
-    // click never reaches the radio.
+    // The arrows: that field in that order, in one tap (Eroto, forum #477,
+    // 2026-12-03: "just open the menu and tap the down arrow"). Another
+    // field's arrow is a pick (the sheet closes, as picking its row does);
+    // the chosen row's arrows change its order and the sheet stays open, as
+    // tapping that row again does; its own order does nothing. Inside the
+    // label, a button's click never reaches the radio.
     group.addEventListener('click', (e) => {
-      const arrow = e.target instanceof Element ? e.target.closest('.sheet__option-arrow') : null;
+      const arrow = e.target instanceof Element ? e.target.closest('.sheet__option-dir') : null;
       if (!arrow) return;
       e.preventDefault();
       e.stopPropagation();
       const field = arrow.closest('.sheet__option')?.querySelector('input[name="sort"]')?.value;
       if (!field || !SORT_FIELDS.some((o) => o.field === field)) return;
-      const [curField] = sortParts();
-      const dir = (uiState.sortDirs[field] || DEFAULT_SORT_DIRS[field]) === 'asc' ? 'desc' : 'asc';
+      const [curField, curDir] = sortParts();
+      const dir = arrow.dataset.dir === 'desc' ? 'desc' : 'asc';
+      if (field === curField && dir === curDir) return;
       uiState.sortDirs[field] = dir;
       uiState.sort = `${field}:${dir}`;
       saveFilterState();

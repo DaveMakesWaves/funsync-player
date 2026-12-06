@@ -81,7 +81,7 @@ describe('Filters > Scripts: the scripts no video uses, as cards', () => {
   it('the picker offers it after Unmatched, with its chip', () => {
     lib._container.innerHTML += '<button id="library-filters-btn"><span class="library__picker-icon"></span></button><div id="library-filters-pop"></div>';
     lib._buildFiltersPicker();
-    const values = [...lib._container.querySelectorAll('#library-filters-pop input[name="library-filter-tab"]')].map((r) => r.value);
+    const values = [...lib._container.querySelectorAll('#library-filters-pop select[data-filter-select="tab"] option')].map((o) => o.value);
     expect(values).toEqual(['all', 'matched', 'unmatched', 'scripts']);
     lib._activeTab = 'scripts';
     lib._renderFilterChips();

@@ -974,6 +974,10 @@ class App {
     // while this element is the active player. `playing`, not `play`: the
     // position is real by then. A seek while paused sends no play.
     this.videoPlayer.video.addEventListener('playing', () => this.audienceBridge?.onPlaying());
+    // The Autoblow: a put-back a release still owes (it failed, or was cut
+    // off) is done on play (xander4367 #505: pause and play never brought
+    // the video's script back).
+    this.videoPlayer.video.addEventListener('playing', () => this._restoreOwedAutoblow());
     this.videoPlayer.video.addEventListener('pause', () => this.audienceBridge?.onPaused());
     this.videoPlayer.video.addEventListener('ended', () => this.audienceBridge?.onEnded());
     this.videoPlayer.video.addEventListener('seeked', () => this.audienceBridge?.onSeeked());
@@ -1113,6 +1117,9 @@ class App {
         this.autoblowSync = new AutoblowSync({
           videoPlayer: this.videoPlayer,
           autoblowManager: this.autoblowManager,
+          // X's and Z's patterns go up parked after the video, so a press
+          // has nothing to upload (xander4367's log, 2026-12-04).
+          parkedPatterns: () => this._autoblowParkedPatterns(),
         });
       } catch (err) {
         console.warn('Autoblow integration unavailable:', err.message);
@@ -2463,7 +2470,7 @@ class App {
           }
           const ok = await this.autoblowSync.uploadScript(this._autoblowUploadContent(content, {
             durationMs: routeDurationMs,
-          }));
+          }), { videoEndMs: routeDurationMs });
           if (movedOn()) return;
           if (ok && !this.autoblowSync._active) this.autoblowSync.start();
         }
@@ -2931,7 +2938,8 @@ class App {
 
       // Autoblow
       if (this.autoblowManager?.connected && this.autoblowSync) {
-        await this.autoblowSync.uploadScript(this._autoblowUploadContent(content, { durationMs: vrDurationMs() }));
+        const vrMs = vrDurationMs();
+        await this.autoblowSync.uploadScript(this._autoblowUploadContent(content, { durationMs: vrMs }), { videoEndMs: vrMs || 0 });
         if (gen !== this._vrMatchGeneration) return;
         this.autoblowSync.player = vrPlayer;
         this.autoblowSync.start();
@@ -3437,9 +3445,10 @@ class App {
         }
       }
       if (this.autoblowManager?.connected && this.autoblowSync) {
+        const phoneMs = this._sessionTimelineMs(this._remoteProxy, video);
         await this.autoblowSync.uploadScript(this._autoblowUploadContent(content, {
-          durationMs: this._sessionTimelineMs(this._remoteProxy, video),
-        }));
+          durationMs: phoneMs,
+        }), { videoEndMs: phoneMs || 0 });
         if (phoneGone()) return;
         this.autoblowSync.player = proxyPlayer;
         this.autoblowSync.start();
@@ -6258,12 +6267,15 @@ class App {
       // engine is bound to (a phone's, while the phone drives it), and for
       // this window's video once its length is known (FT-113 race).
       const durationMs = this._uploadDurationMsFor(this.autoblowSync.player);
-      if (durationMs === undefined && this._localDurationPending?.()) {
-        await this._whenLocalDurationKnown();
+      // Parked patterns start after the whole video, so its length is waited
+      // for then too, as the gap filler's trailing fill does (autoblow-park.js).
+      const parking = (this._autoblowParkedPatterns?.() || []).length > 0;
+      if (durationMs === undefined && (this._localDurationPending?.() || (parking && this._localDurationPending?.({ anyway: true })))) {
+        await this._whenLocalDurationKnown(3000, { anyway: parking });
         if (this._videoLoadGen !== loadGen) return;   // that video's own load uploads
       }
       const uploadContent = this._autoblowUploadContent(rawContent, { durationMs });
-      const upload = this.autoblowSync.uploadScript(uploadContent);
+      const upload = this.autoblowSync.uploadScript(uploadContent, { videoEndMs: durationMs });
       // This call's number: uploadScript takes it before its first await.
       const uploadSeq = this.autoblowSync.uploadSeq;
       const ok = await upload;
@@ -8399,8 +8411,17 @@ class App {
   _engageAutoblowPattern(feature, content, { once = false, stopDevice = true, logTag = 'OrgasmSwitch' } = {}) {
     const sync = this.autoblowSync;
     const holds = (this._autoblowPatternHolds ||= { orgasm: null, edge: null, test: null });
+    const cutoff = this._cutoffFromSettings('autoblow');
+    // Parked after the video (autoblow-park.js): started there, no upload,
+    // and the video plays on until it does (Z too: the pattern replaces it
+    // at once rather than after a stop). Changed since the upload, or one
+    // that depends on the moment: uploaded as before.
+    const slot = feature === 'test' ? null : (sync.parkedSlotFor?.(feature, content, { once, cutoff }) || null);
+    if (!slot && feature !== 'test' && sync.hasParked?.(feature)) {
+      console.log(`[${logTag}] the parked pattern is not this one (changed since the upload, or measured now): uploading it`);
+    }
     const prev = sync.patternOwner;
-    const token = sync.beginPatternHold({ stopDevice });
+    const token = sync.beginPatternHold({ stopDevice: slot ? false : stopDevice });
     if (prev && (prev.videoWanted ?? prev.wasActive)) token.wasActive = true;
     holds[feature] = token;
     const isCurrent = () => holds[feature] === token;
@@ -8408,10 +8429,12 @@ class App {
       autoblowSync: sync,
       autoblowManager: this.autoblowManager,
       content,
-      cutoff: this._cutoffFromSettings('autoblow'),
+      cutoff,
       once,
       isCurrent,
       logTag,
+      slot,
+      token,
     }));
     engage.then((status) => {
       if (!isCurrent() || (status !== 'failed' && status !== 'error')) return;
@@ -8476,14 +8499,79 @@ class App {
     if (now) sync.endPatternHold(token, { restore: false });
     const logTag = feature === 'edge' ? 'EdgeHold' : feature === 'test' ? 'PatternTest' : 'OrgasmSwitch';
     const putBack = !!restore && !skip && !now;
+    const loadGen = this._videoLoadGen;
     return this._autoblowPatternQueue(async () => {
       const back = await releaseAutoblowPattern({
         autoblowSync: sync, autoblowManager: this.autoblowManager, token, restore: putBack, logTag,
       });
       // Started here; app.js's gate holds it if X or Z has the devices again.
       if (back && putBack && !sync._active && !sync.patternOwner) sync.start();
+      // Not put back, and nothing took it on (no new hold, no new video):
+      // once more shortly, then on the next play (_restoreOwedAutoblow).
+      else if (putBack && !back && sync.restoreOwed && !sync.patternOwner) {
+        console.warn(`[${logTag}] Autoblow: the video's script did not go back — trying again`);
+        setTimeout(() => {
+          if (this._videoLoadGen !== loadGen) return;
+          this._restoreOwedAutoblow?.();
+        }, 1500);
+      }
       return back;
     });
+  }
+
+  /**
+   * Put the video's script back on the Autoblow when a release still owes it
+   * and nothing else has the device (a failed put-back retried, or a play
+   * after one: xander4367 #505, pause and play never brought it back).
+   * On the pattern queue, so it never lands between an engage's steps.
+   * @returns {Promise<boolean>|null} null when nothing is owed
+   */
+  _restoreOwedAutoblow() {
+    const sync = this.autoblowSync;
+    if (!sync?.restoreOwed || sync.patternOwner || sync._active || !this.autoblowManager?.connected) return null;
+    if (this.orgasmSwitch?._active || this._edgeActive) return null;
+    return this._autoblowPatternQueue(async () => {
+      if (!sync.restoreOwed || sync.patternOwner || sync._active) return false;
+      const ok = await sync.restoreVideo();
+      if (ok && !sync._active && !sync.patternOwner) {
+        console.log('[Autoblow] the video\'s script is back — starting sync');
+        sync.start();
+      }
+      return ok;
+    });
+  }
+
+  /**
+   * X's and Z's patterns to park after the video in the Autoblow's upload
+   * (autoblow-park.js; xander4367's log, 2026-12-04): the same content the
+   * press would send. Z following the script is measured at the press, so
+   * it is never parked; nor is anything without the Autoblow connected.
+   * @returns {Array<{feature: string, content: string, once: boolean, cutoff: object|null}>}
+   */
+  _autoblowParkedPatterns() {
+    if (!this.autoblowManager?.connected) return [];
+    const out = [];
+    const cutoff = this._cutoffFromSettings('autoblow');
+    try {
+      const plan = this._orgasmPlan || null;
+      const xContent = plan?.autoblowPath ? (this._orgasmContentCache?.get(plan.autoblowPath) || null) : null;
+      if (xContent && plan.stopsAutoblow !== false) out.push({ feature: 'orgasm', content: xContent, once: plan.once === true, cutoff });
+    } catch (err) {
+      console.warn('[OrgasmSwitch] the finisher could not be parked:', err?.message || err);
+    }
+    try {
+      const get = (k) => this.settings?.get?.(k);
+      if (edgeHoldAction(get('player.edgeHoldAction')) === 'pattern') {
+        const pattern = readPatternChoice('edge', patternChoicePlayer(get));
+        if (pattern.id !== null && pattern.rangeMode !== 'script') {
+          const src = choiceSource(pattern, { scriptRange: null });
+          if (src?.content) out.push({ feature: 'edge', content: src.content, once: src.once === true, cutoff });
+        }
+      }
+    } catch (err) {
+      console.warn('[EdgeHold] the pattern could not be parked:', err?.message || err);
+    }
+    return out;
   }
 
   /**
@@ -8654,11 +8742,13 @@ class App {
    * False when nothing is loading (no source, an error), when the length is
    * known (Infinity for a live stream counts), or when no filler would run.
    */
-  _localDurationPending() {
+  _localDurationPending({ anyway = false } = {}) {
     const video = this.videoPlayer?.video;
     if (!video || typeof video.duration !== 'number' || !Number.isNaN(video.duration)) return false;
     if (video.error || !(video.currentSrc || video.src)) return false;
-    return !!this._fillerOptionsForUpload(0);
+    // `anyway`: the length is wanted whether or not the filler runs (the
+    // Autoblow's parked patterns start after the video's end).
+    return anyway || !!this._fillerOptionsForUpload(0);
   }
 
   /**
@@ -8670,9 +8760,9 @@ class App {
    * they keep the order they asked in. Callers check afterwards that their
    * video is still the current one (`_videoLoadGen`).
    */
-  _whenLocalDurationKnown(timeoutMs = 3000) {
+  _whenLocalDurationKnown(timeoutMs = 3000, { anyway = false } = {}) {
     const video = this.videoPlayer?.video;
-    if (!video || !this._localDurationPending()) return Promise.resolve();
+    if (!video || !this._localDurationPending({ anyway })) return Promise.resolve();
     const gen = this._videoLoadGen;
     const held = this._localDurationWait;
     if (held && held.gen === gen && held.video === video) return held.promise;
@@ -12666,9 +12756,13 @@ class App {
     const startOverRequested = this._upNextStartOver === true;
     this._upNextStartOver = false;
 
-    if (!this._isPlaylistContext(this._currentPlayContext)) {
+    // From the library too when "Resume videos opened from the library" is
+    // on (Xai, 2026-12-04): Ask asks as a playlist does, Always resumes as
+    // a flow-through arrival does (silently, with the toast).
+    const libraryResume = this._libraryResumeMode(this._currentPlayContext);
+    if (!this._resumeApplies(this._currentPlayContext)) {
       resumeAt = null;
-    } else if (flowThrough) {
+    } else if (flowThrough || libraryResume === 'always') {
       const entry = this.getResumeEntry(arrivalPath);
       if (!startOverRequested && shouldOfferResume(entry, videoData?.duration)) {
         resumeAt = entry.position;
@@ -17615,6 +17709,10 @@ class App {
   /** Smoothing, Range Extender, offset and output rate for a T-Code engine (as above). */
   _configureTCodeSync(engine) {
     if (!engine) return;
+    // The script player's engine: the video engine's axis switches, limits,
+    // invert and cutoff, live (it had none, so a script played without a
+    // video ignored every T-Code axis limit; found with wireless12xy #510).
+    if (engine !== this.tcodeSync) engine.adoptAxisSettings?.(this.tcodeSync);
     engine.setInterpolationMode(this.settings.get('player.smoothing') || 'linear');
     engine.setRangeExtenderEnabled(!!this.settings.get('player.rangeExtender.enabled'));
     const savedTcOffset = this.settings.get('tcode.defaultOffset');
@@ -18244,7 +18342,7 @@ class App {
     const startOverRequested = this._upNextStartOver === true;
     this._upNextStartOver = false;
     let resumeAt = null;
-    if (this._isPlaylistContext(this._currentPlayContext)) {
+    if (this._resumeApplies(this._currentPlayContext)) {
       const entry = this.getResumeEntry(item.path);
       if (!startOverRequested && shouldOfferResume(entry)) {
         resumeAt = entry.position;
@@ -18790,7 +18888,7 @@ class App {
     const video = this.videoPlayer?.video;
     if (!video) return;
 
-    video.addEventListener('timeupdate', () => this._recordResumePosition());
+    video.addEventListener('timeupdate', () => { this._recordResumePosition(); this._samplePlayCount(); });
     video.addEventListener('pause', () => this._recordResumePosition({ force: true }));
 
     // Natural end clears the entry outright — `_recordResumePosition`
@@ -18804,6 +18902,7 @@ class App {
     // instead. Cheap: one throttled check per interval, and
     // _recordResumePosition no-ops without a loaded video.
     this._resumeTickTimer = setInterval(() => {
+      this._samplePlayCount();
       const clock = this._resumeClockSource();
       if (clock && !clock.paused) this._recordResumePosition();
       // A phone or a headset paused: nothing here hears that, so the next
@@ -18898,6 +18997,30 @@ class App {
   }
 
   /**
+   * "Resume videos opened from the library" (Xai, 2026-12-04;
+   * `player.resumeFromLibrary`): 'ask' or 'always' for a play from the
+   * library, a category or a Play all / queue that is not a playlist's,
+   * else 'off'. Off is the default and the behaviour before it: only a
+   * playlist remembers and offers a position.
+   */
+  _libraryResumeMode(ctx) {
+    if (!ctx || this._isPlaylistContext(ctx)) return 'off';
+    if (!['library', 'category', 'queue'].includes(ctx.source)) return 'off';
+    const mode = this.settings?.get?.('player.resumeFromLibrary');
+    return mode === 'ask' || mode === 'always' ? mode : 'off';
+  }
+
+  /**
+   * Does this play remember its position and offer it back? A playlist's
+   * always; the library's when the setting is on. One gate for saving,
+   * the question on arrival, the silent resume of next / previous / Play
+   * all, and Up Next's resume row, so they can never disagree.
+   */
+  _resumeApplies(ctx) {
+    return this._isPlaylistContext(ctx) || this._libraryResumeMode(ctx) !== 'off';
+  }
+
+  /**
    * Playlist id behind a play context, or null.
    *
    * Two sourceContext shapes exist and both have to be understood, which
@@ -18922,6 +19045,45 @@ class App {
 
   _resumeMap() {
     return this.settings?.get?.('library.resumePositions') || {};
+  }
+
+  /**
+   * Count a play (the "Most Played" sort; Xai, 2026-12-04): once a video has
+   * PLAYED for 10 s in one opening, from any view (a playlist, the library,
+   * a file). Played time, not position: a step forward no longer than the
+   * wall time since the last sample allows (at up to 2.5x speed) counts, a
+   * seek does not. Read from the resume clock, so the pop-out, the phone and
+   * a headset playing this video count too. One write per opening, to
+   * `library.playCounts[path]` = `{count, lastAt}`.
+   */
+  _samplePlayCount() {
+    const path = this._currentVideoPath || null;
+    if (!path) return;
+    const gen = this._videoLoadGen;
+    let st = this._playCountState;
+    if (!st || st.gen !== gen || st.path !== path) {
+      st = { gen, path, watched: 0, at: null, wall: 0, done: false };
+      this._playCountState = st;
+    }
+    if (st.done) return;
+    const clock = this._resumeClockSource();
+    const now = Date.now();
+    if (!clock || clock.paused) { st.at = null; return; }
+    const at = Number(clock.currentTime);
+    if (!Number.isFinite(at)) return;
+    if (st.at !== null) {
+      const step = at - st.at;
+      const allowed = ((now - st.wall) / 1000) * 2.5 + 0.5;
+      if (step > 0 && step <= allowed) st.watched += step;
+    }
+    st.at = at;
+    st.wall = now;
+    if (st.watched < 10) return;
+    st.done = true;
+    const map = { ...(this.settings?.get?.('library.playCounts') || {}) };
+    const before = Number(map[path]?.count);
+    map[path] = { count: (Number.isFinite(before) && before > 0 ? before : 0) + 1, lastAt: now };
+    this.settings?.set?.('library.playCounts', map);
   }
 
   /** Public-ish read for library / playlists card rendering. */
@@ -18956,10 +19118,12 @@ class App {
     // Suppressed by a playlist Reset until this video is swapped out.
     if (this._resumeSuppressedPath && this._resumeSuppressedPath === target) return;
 
-    // Playlist playback only. A library or category play leaves no trace,
-    // and critically does NOT overwrite a position saved from a playlist —
-    // watching something from the library can't clobber your bookmark.
-    if (!this._isPlaylistContext(this._currentPlayContext)) return;
+    // Playlist playback, and the library's only with "Resume videos opened
+    // from the library" on (Xai, 2026-12-04). Off (the default), a library
+    // or category play leaves no trace and does NOT overwrite a position
+    // saved from a playlist. On, one position per video: where you stopped
+    // it last, wherever you played it from.
+    if (!this._resumeApplies(this._currentPlayContext)) return;
 
     const now = Date.now();
     if (!force && now - (this._lastResumeWriteAt || 0) < RESUME_WRITE_INTERVAL_MS) return;
@@ -19042,7 +19206,7 @@ class App {
    */
   _upNextResumeChoice(path) {
     if (!path) return null;
-    if (!this._isPlaylistContext(this._currentPlayContext)) return null;
+    if (!this._resumeApplies(this._currentPlayContext)) return null;
     const entry = this.getResumeEntry(path);
     if (!shouldOfferResume(entry)) return null;
     return { label: formatResumeTime(entry.position), position: entry.position };
@@ -19077,6 +19241,12 @@ class App {
     const label = formatResumeTime(entry.position);
     const choice = await Modal.open({
       title: t('resume.title'),
+      // Resume is the reason they clicked the thing they were watching, so
+      // it takes the initial focus and Enter picks it. Through the dialog's
+      // own option: a focus() of our own in a frame callback ran before the
+      // dialog's "first button" rule in the same frame, which moved it to
+      // Start over (live check 2026-12-06: Enter started over).
+      initialFocus: (body) => body.querySelector('.modal-actions .modal-btn:not(.modal-btn--secondary)'),
       onRender(body, close) {
         const msg = document.createElement('div');
         msg.className = 'modal-message';
@@ -19099,9 +19269,6 @@ class App {
         actions.appendChild(startOverBtn);
         actions.appendChild(resumeBtn);
         body.appendChild(actions);
-        // Resume is the reason they clicked the thing they were watching,
-        // so it takes initial focus and Enter picks it.
-        requestAnimationFrame(() => resumeBtn.focus());
       },
     });
 

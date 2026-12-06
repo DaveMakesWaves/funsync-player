@@ -13,10 +13,9 @@ function makeLib(sortKey = 'name:asc') {
 }
 
 describe('sort options', () => {
-  it('lists five fields, not ten combinations', () => {
-    expect(Library._SORT_OPTIONS).toHaveLength(5);
+  it('lists fields, not field x direction combinations (File path and Play count since 2026-12-04, Xai)', () => {
     expect(Library._SORT_OPTIONS.map((o) => o.value))
-      .toEqual(['name', 'dateAdded', 'duration', 'avgSpeed', 'maxSpeed']);
+      .toEqual(['name', 'filePath', 'dateAdded', 'playCount', 'duration', 'avgSpeed', 'maxSpeed']);
   });
 
   it('gives every field a sensible default direction', () => {
@@ -24,7 +23,7 @@ describe('sort options', () => {
     // Newest first for dates and fastest first for speed are what people
     // actually want; A-Z and shortest-first for the rest.
     expect(dirs).toEqual({
-      name: 'asc', dateAdded: 'desc', duration: 'asc', avgSpeed: 'desc', maxSpeed: 'desc',
+      name: 'asc', filePath: 'asc', dateAdded: 'desc', playCount: 'desc', duration: 'asc', avgSpeed: 'desc', maxSpeed: 'desc',
     });
   });
 
@@ -41,7 +40,7 @@ describe('sort options', () => {
         expect(Library._SORT_LABELS[`${opt.value}:${dir}`]).toBeTruthy();
       }
     }
-    expect(Object.keys(Library._SORT_LABELS)).toHaveLength(10);
+    expect(Object.keys(Library._SORT_LABELS)).toHaveLength(Library._SORT_OPTIONS.length * 2);
   });
 });
 
@@ -103,13 +102,19 @@ describe('sort picker interaction', () => {
   const rowFor = (container, field) =>
     container.querySelector(`.library__picker-item[data-value="${field}"]`);
 
-  it('renders five rows with directional wording and an arrow each', () => {
+  // The row's order is its pressed arrow of the pair (the v0.12.0 design
+  // review replaced the single arrow: library-sort-arrow-saved.test.js).
+  const pressed = (row) => row.querySelector('.library__sort-dir[aria-pressed="true"]')?.dataset.dir;
+
+  it('renders a row per field with directional wording and its ↑ ↓ pair', () => {
     const { container } = mountPicker();
     const rows = container.querySelectorAll('.library__picker-item');
-    expect(rows).toHaveLength(5);
+    expect(rows).toHaveLength(Library._SORT_OPTIONS.length);
     expect(rowFor(container, 'name').querySelector('.library__picker-item-label').textContent)
       .toBe('Name A-Z');
-    expect(rowFor(container, 'name').querySelector('.library__sort-arrow').textContent).toBe('↑');
+    expect(pressed(rowFor(container, 'name'))).toBe('asc');
+    expect(rowFor(container, 'filePath').querySelector('.library__picker-item-label').textContent).toBe('File Path A-Z');
+    expect(rowFor(container, 'playCount').querySelector('.library__picker-item-label').textContent).toBe('Most Played');
     // Unselected rows show their own default direction, not a neutral name.
     expect(rowFor(container, 'dateAdded').querySelector('.library__picker-item-label').textContent)
       .toBe('Recently Added');
@@ -122,7 +127,7 @@ describe('sort picker interaction', () => {
     expect(lib._sortKey).toBe('name:desc');
     expect(rowFor(container, 'name').querySelector('.library__picker-item-label').textContent)
       .toBe('Name Z-A');
-    expect(rowFor(container, 'name').querySelector('.library__sort-arrow').textContent).toBe('↓');
+    expect(pressed(rowFor(container, 'name'))).toBe('desc');
   });
 
   it('keeps the popover open on a direction flip', () => {
@@ -196,7 +201,7 @@ describe('sort picker interaction', () => {
     const { container } = mountPicker('duration:desc');
     expect(rowFor(container, 'duration').querySelector('.library__picker-item-label').textContent)
       .toBe('Duration Long-Short');
-    expect(rowFor(container, 'duration').querySelector('.library__sort-arrow').textContent).toBe('↓');
+    expect(pressed(rowFor(container, 'duration'))).toBe('desc');
   });
 
   it('mirrors the current sort onto the trigger button', () => {

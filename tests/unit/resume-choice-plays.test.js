@@ -67,6 +67,21 @@ describe('the resume question: only the Resume click plays (v0.10.1)', () => {
     expect(await ask(() => document.querySelector('.modal-close-btn').click())).toEqual({ at: AT, play: false });
   });
 
+  // Live check 2026-12-06 (resume from the library): the focus was on Start
+  // over, so Enter started over and lost the position. Resume takes it.
+  it('Resume has the focus when the question opens, so Enter resumes', async () => {
+    const answer = { play: false };
+    const asked = app._maybeOfferResume(VIDEO, 1800, answer);
+    await vi.waitFor(() => expect(document.querySelector('.modal-actions')).toBeTruthy());
+    const resume = document.querySelectorAll('.modal-actions .modal-btn')[1];
+    await vi.waitFor(() => expect(document.activeElement).toBe(resume));
+    // Stays there after the dialog's own focus rule has run.
+    await new Promise((r) => setTimeout(r, 50));
+    expect(document.activeElement).toBe(resume);
+    resume.click();
+    expect(await asked).toBe(AT);
+  });
+
   it('a caller that passes no answer object still gets the position (Resume)', async () => {
     const asked = app._maybeOfferResume(VIDEO, 1800);
     await vi.waitFor(() => expect(document.querySelector('.modal-actions')).toBeTruthy());

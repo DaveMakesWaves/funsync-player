@@ -2292,6 +2292,20 @@ export class ConnectionPanel {
   }
 
   /**
+   * A T-Code limit or cutoff slider was let go (wireless12xy #510): an axis
+   * no script or generated motion drives eases to the middle of its new
+   * limits (TCodeSync.restAxis). Through the live preview's rate limit, so
+   * it replaces a jog still queued from the drag instead of landing before
+   * it. A driven axis asks for nothing, so the drag's last jog still goes.
+   *
+   * @param {string} tcode
+   */
+  _restTCodeAxis(tcode) {
+    if (!this.tcodeSync?.canRestAxis?.(tcode)) return;
+    this._rangePreview.request(() => { this.tcodeSync?.restAxis?.(tcode); });
+  }
+
+  /**
    * Which boundary of a min/max pair the user is currently holding, or null
    * when neither has focus — a programmatic commit (loading saved settings,
    * a reset button) must not move the device.
@@ -2905,6 +2919,10 @@ export class ConnectionPanel {
       };
       minSlider.addEventListener('input', commit);
       maxSlider.addEventListener('input', commit);
+      // Let go of a limit: an axis nothing drives eases to the middle of its
+      // new limits, where it rests (wireless12xy #510).
+      minSlider.addEventListener('change', () => this._restTCodeAxis(tcode));
+      maxSlider.addEventListener('change', () => this._restTCodeAxis(tcode));
 
       toggle.addEventListener('change', () => {
         const on = toggle.checked;
@@ -2983,6 +3001,8 @@ export class ConnectionPanel {
       };
       cMinSlider.addEventListener('input', commitCutoff);
       cMaxSlider.addEventListener('input', commitCutoff);
+      cMinSlider.addEventListener('change', () => this._restTCodeAxis(tcode));
+      cMaxSlider.addEventListener('change', () => this._restTCodeAxis(tcode));
       // Keep cutoff sliders in lockstep with the axis enable toggle.
       toggle.addEventListener('change', () => {
         cMinSlider.disabled = !toggle.checked;

@@ -58,6 +58,8 @@ const SETTINGS_DEFAULTS = {
   'player.autoplayOnAdvance': false,
   // MUST match electron/store.js — see the note on preferMultiAxis there.
   'player.autoplayOnOpen': false,
+  // MUST match electron/store.js.
+  'player.resumeFromLibrary': 'off',
   'player.rangeExtender.enabled': false,
   // MUST match electron/store.js — see the note on preferMultiAxis there.
   'player.rangeLivePreview': true,
@@ -274,7 +276,7 @@ export class SettingsPanel {
     this.onInlineHeatmapPlayheadChanged = onInlineHeatmapPlayheadChanged || null;
     this.onDeviceSimOpacityChanged = onDeviceSimOpacityChanged || null;
     this.onLibraryDisplayChanged = onLibraryDisplayChanged || null;
-    // The tag manager (forum #486): Settings > Appearance > Library "Manage tags…".
+    // The tag manager (forum #486): Settings > Library > Cards & lists "Manage tags…".
     this.onManageTags = typeof onManageTags === 'function' ? onManageTags : null;
     // Navigation bar section (#381): app.js re-applies the hidden map.
     this.onNavHiddenChanged = onNavHiddenChanged || null;
@@ -591,6 +593,7 @@ export class SettingsPanel {
         sections: [
           sec('sp-sec-sources', 'settingsPanel.sources.foldersHeader'),
           sec('sp-sec-library', 'settingsPanel.sources.cardsHeader'),
+          sec('sp-sec-tags', 'settingsPanel.sources.tagsHeader'),
           sec('sp-sec-duplicates', 'settingsPanel.duplicates.sectionHeader'),
           sec('sp-sec-stash', 'settingsPanel.stash.header'),
         ],
@@ -2015,7 +2018,24 @@ export class SettingsPanel {
         <button type="button" id="sp-autoplay-on-open-reset" class="settings-panel__field-reset" hidden title="${t('settingsPanel.playback.autoplayOnOpenResetTitle')}" aria-label="${t('settingsPanel.playback.autoplayOnOpenResetAria')}">↻</button>
       </div>
       <div class="settings-panel__hint" id="sp-autoplay-on-open-hint">${t('settingsPanel.playback.autoplayOnOpenHint')}</div>
+      <div class="settings-panel__field">
+        <label class="settings-panel__field-label" for="sp-resume-library">${t('settingsPanel.playback.resumeLibraryLabel')}</label>
+        <select id="sp-resume-library" class="settings-panel__input settings-panel__input--select" aria-describedby="sp-resume-library-hint">
+          <option value="off">${t('settingsPanel.playback.resumeLibraryOff')}</option>
+          <option value="ask">${t('settingsPanel.playback.resumeLibraryAsk')}</option>
+          <option value="always">${t('settingsPanel.playback.resumeLibraryAlways')}</option>
+        </select>
+      </div>
+      <div class="settings-panel__hint" id="sp-resume-library-hint">${t('settingsPanel.playback.resumeLibraryHint')}</div>
     `;
+    // Resume from the library (Xai, 2026-12-04): read by app.js at each
+    // video load and position save, so nothing to tell anyone.
+    const resumeLibrary = playbackSection.querySelector('#sp-resume-library');
+    if (resumeLibrary) {
+      const v = this._settings.get('player.resumeFromLibrary');
+      resumeLibrary.value = ['off', 'ask', 'always'].includes(v) ? v : SETTINGS_DEFAULTS['player.resumeFromLibrary'];
+      resumeLibrary.addEventListener('change', () => this._settings.set('player.resumeFromLibrary', resumeLibrary.value));
+    }
     playbackSection.querySelector('#sp-mini-player')
       .addEventListener('change', (e) => {
         this._settings.set('player.miniPlayer', !!e.target.checked);
@@ -2041,7 +2061,7 @@ export class SettingsPanel {
         if (this.onInlineHeatmapPlayheadChanged) this.onInlineHeatmapPlayheadChanged(!!e.target.checked);
       });
     // How a video opens first, then how it keeps going.
-    for (const id of ['sp-autoplay-on-open', 'sp-open-fullscreen', 'sp-remember-speed', 'sp-mini-player']) {
+    for (const id of ['sp-autoplay-on-open', 'sp-resume-library', 'sp-open-fullscreen', 'sp-remember-speed', 'sp-mini-player']) {
       const field = playbackSection.querySelector(`#${id}`)?.closest('.settings-panel__field');
       const hint = playbackSection.querySelector(`#${id}-hint`);
       if (field) playbackSection.appendChild(field);
@@ -3172,30 +3192,6 @@ export class SettingsPanel {
       </div>
       <div class="settings-panel__hint" id="sp-card-heatmap-hint">${t('settingsPanel.appearance.cardHeatmapHint')}</div>
       <div class="settings-panel__field">
-        <label class="settings-panel__field-label" for="sp-card-tags">${t('settingsPanel.appearance.tagsOnCardsLabel')}</label>
-        <input type="checkbox" id="sp-card-tags" class="settings-panel__input settings-panel__input--checkbox" ${cardTagsOn ? 'checked' : ''} aria-describedby="sp-card-tags-hint">
-      </div>
-      <div class="settings-panel__hint" id="sp-card-tags-hint">${t('settingsPanel.appearance.tagsOnCardsHint')}</div>
-      <div class="settings-panel__field">
-        <label class="settings-panel__field-label" for="sp-folder-tags-brackets">${t('settingsPanel.appearance.folderTagsBracketsLabel')}</label>
-        <input type="checkbox" id="sp-folder-tags-brackets" class="settings-panel__input settings-panel__input--checkbox" ${folderBracketsOn ? 'checked' : ''} aria-describedby="sp-folder-tags-brackets-hint">
-      </div>
-      <div class="settings-panel__hint" id="sp-folder-tags-brackets-hint">${t('settingsPanel.appearance.folderTagsBracketsHint')}</div>
-      <div class="settings-panel__field">
-        <label class="settings-panel__field-label" for="sp-folder-tags-whole">${t('settingsPanel.appearance.folderTagsWholeLabel')}</label>
-        <input type="checkbox" id="sp-folder-tags-whole" class="settings-panel__input settings-panel__input--checkbox" ${folderWholeOn ? 'checked' : ''} aria-describedby="sp-folder-tags-whole-hint">
-      </div>
-      <div class="settings-panel__hint" id="sp-folder-tags-whole-hint">${t('settingsPanel.appearance.folderTagsWholeHint')}</div>
-      <div class="settings-panel__field">
-        <label class="settings-panel__field-label" for="sp-search-tags">${t('settingsPanel.appearance.searchTagsLabel')}</label>
-        <input type="checkbox" id="sp-search-tags" class="settings-panel__input settings-panel__input--checkbox" ${searchTagsOn ? 'checked' : ''} aria-describedby="sp-search-tags-hint">
-      </div>
-      <div class="settings-panel__hint" id="sp-search-tags-hint">${t('settingsPanel.appearance.searchTagsHint')}</div>
-      <div class="settings-panel__field">
-        <span class="settings-panel__field-label" id="sp-manage-tags-label">${t('library.tagManagerTitle')}</span>
-        <button type="button" id="sp-manage-tags" class="settings-panel__add-btn" aria-labelledby="sp-manage-tags-label sp-manage-tags">${t('library.tagManagerButton')}</button>
-      </div>
-      <div class="settings-panel__field">
         <label class="settings-panel__field-label" for="sp-resume-progress">${t('settingsPanel.appearance.resumeProgressLabel')}</label>
         <input type="checkbox" id="sp-resume-progress" class="settings-panel__input settings-panel__input--checkbox" ${resumeProgressOn ? 'checked' : ''} aria-describedby="sp-resume-progress-hint">
       </div>
@@ -3225,32 +3221,6 @@ export class SettingsPanel {
         // Cards are built once; the row has to be added/removed by a re-render.
         if (this.onLibraryDisplayChanged) this.onLibraryDisplayChanged(!!e.target.checked);
       });
-    librarySection.querySelector('#sp-card-tags')
-      .addEventListener('change', (e) => {
-        this._settings.set('library.showTagsOnCards', !!e.target.checked);
-        // Cards are built once: the tag line comes and goes with a re-render.
-        if (this.onLibraryDisplayChanged) this.onLibraryDisplayChanged(!!e.target.checked);
-      });
-    // Tags from folder names: one object, each switch written on its own
-    // with the other kept (read fresh: the other may have changed since).
-    const setFolderTags = (field, on) => {
-      const now = this._settings.get('library.folderTags');
-      const next = {
-        brackets: now?.brackets === true,
-        folders: now?.folders === true,
-      };
-      next[field] = !!on;
-      this._settings.set('library.folderTags', next);
-    };
-    librarySection.querySelector('#sp-folder-tags-brackets')
-      .addEventListener('change', (e) => setFolderTags('brackets', e.target.checked));
-    librarySection.querySelector('#sp-folder-tags-whole')
-      .addEventListener('change', (e) => setFolderTags('folders', e.target.checked));
-    librarySection.querySelector('#sp-search-tags')
-      .addEventListener('change', (e) => this._settings.set('library.searchTags', !!e.target.checked));
-    const manageTags = librarySection.querySelector('#sp-manage-tags');
-    if (this.onManageTags) manageTags.addEventListener('click', () => this.onManageTags());
-    else manageTags.closest('.settings-panel__field').hidden = true;
     librarySection.querySelector('#sp-resume-progress')
       .addEventListener('change', (e) => {
         this._settings.set('library.showResumeProgress', !!e.target.checked);
@@ -3272,6 +3242,65 @@ export class SettingsPanel {
         if (this._onSourcesChanged) this._onSourcesChanged();
       });
     panel.appendChild(librarySection);
+    // Tags (2026-12-04, after the v0.12.0 design review): everything about
+    // tags in one place. They sat in Cards & lists, where nobody looked for
+    // them (the release notes themselves sent people to the wrong place).
+    const tagsSection = document.createElement('div');
+    tagsSection.className = 'settings-panel__section';
+    tagsSection.id = 'sp-sec-tags';
+    tagsSection.innerHTML = `
+      <h2 class="settings-panel__section-header">${t('settingsPanel.sources.tagsHeader')}</h2>
+      <div class="settings-panel__field">
+        <label class="settings-panel__field-label" for="sp-card-tags">${t('settingsPanel.appearance.tagsOnCardsLabel')}</label>
+        <input type="checkbox" id="sp-card-tags" class="settings-panel__input settings-panel__input--checkbox" ${cardTagsOn ? 'checked' : ''} aria-describedby="sp-card-tags-hint">
+      </div>
+      <div class="settings-panel__hint" id="sp-card-tags-hint">${t('settingsPanel.appearance.tagsOnCardsHint')}</div>
+      <div class="settings-panel__field">
+        <label class="settings-panel__field-label" for="sp-folder-tags-brackets">${t('settingsPanel.appearance.folderTagsBracketsLabel')}</label>
+        <input type="checkbox" id="sp-folder-tags-brackets" class="settings-panel__input settings-panel__input--checkbox" ${folderBracketsOn ? 'checked' : ''} aria-describedby="sp-folder-tags-brackets-hint">
+      </div>
+      <div class="settings-panel__hint" id="sp-folder-tags-brackets-hint">${t('settingsPanel.appearance.folderTagsBracketsHint')}</div>
+      <div class="settings-panel__field">
+        <label class="settings-panel__field-label" for="sp-folder-tags-whole">${t('settingsPanel.appearance.folderTagsWholeLabel')}</label>
+        <input type="checkbox" id="sp-folder-tags-whole" class="settings-panel__input settings-panel__input--checkbox" ${folderWholeOn ? 'checked' : ''} aria-describedby="sp-folder-tags-whole-hint">
+      </div>
+      <div class="settings-panel__hint" id="sp-folder-tags-whole-hint">${t('settingsPanel.appearance.folderTagsWholeHint')}</div>
+      <div class="settings-panel__field">
+        <label class="settings-panel__field-label" for="sp-search-tags">${t('settingsPanel.appearance.searchTagsLabel')}</label>
+        <input type="checkbox" id="sp-search-tags" class="settings-panel__input settings-panel__input--checkbox" ${searchTagsOn ? 'checked' : ''} aria-describedby="sp-search-tags-hint">
+      </div>
+      <div class="settings-panel__hint" id="sp-search-tags-hint">${t('settingsPanel.appearance.searchTagsHint')}</div>
+      <div class="settings-panel__tags-actions" style="display:flex;gap:8px;margin-top:10px">
+        <button type="button" id="sp-manage-tags" class="settings-panel__add-btn" style="border-style:solid">${t('library.tagManagerButton')}</button>
+      </div>
+    `;
+    tagsSection.querySelector('#sp-card-tags')
+      .addEventListener('change', (e) => {
+        this._settings.set('library.showTagsOnCards', !!e.target.checked);
+        // Cards are built once: the tag line comes and goes with a re-render.
+        if (this.onLibraryDisplayChanged) this.onLibraryDisplayChanged(!!e.target.checked);
+      });
+    // Tags from folder names: one object, each switch written on its own
+    // with the other kept (read fresh: the other may have changed since).
+    const setFolderTags = (field, on) => {
+      const now = this._settings.get('library.folderTags');
+      const next = {
+        brackets: now?.brackets === true,
+        folders: now?.folders === true,
+      };
+      next[field] = !!on;
+      this._settings.set('library.folderTags', next);
+    };
+    tagsSection.querySelector('#sp-folder-tags-brackets')
+      .addEventListener('change', (e) => setFolderTags('brackets', e.target.checked));
+    tagsSection.querySelector('#sp-folder-tags-whole')
+      .addEventListener('change', (e) => setFolderTags('folders', e.target.checked));
+    tagsSection.querySelector('#sp-search-tags')
+      .addEventListener('change', (e) => this._settings.set('library.searchTags', !!e.target.checked));
+    const manageTags = tagsSection.querySelector('#sp-manage-tags');
+    if (this.onManageTags) manageTags.addEventListener('click', () => this.onManageTags());
+    else manageTags.closest('.settings-panel__tags-actions').hidden = true;
+    panel.appendChild(tagsSection);
 
     // Navigation bar (zaikechi #381): untick a button to take it off the bar.
     // A tick means "shown", so the default (everything ticked) is the bar as

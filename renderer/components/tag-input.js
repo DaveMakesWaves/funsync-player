@@ -7,8 +7,21 @@
 // Tags are forum slugs (lowercase letters, digits, dashes). `suggest(query)`
 // answers [{name}] (sync or a Promise); `exists(tag)` answers true / false /
 // null (unknown) for the warning on a chip.
+//
+// The Library's Filters use the same box for its own tags (Xai, 2026-12-04:
+// "a tag box and an exclude-tag box with suggestions ... instead of the long
+// checkbox lists"), through four optional hooks; without them it is the box
+// above, unchanged:
+//   - `toKey(word)`: a typed word or a chosen suggestion as the value kept
+//     ('' = not one); values given to `setTags` are kept as they are;
+//   - `labelOf(value)`: a chip's text;
+//   - `ranked: false`: the suggestions' own order, each {name, label, hint}
+//     (name is the value; label and hint are shown);
+//   - `browse: true`: the empty box lists suggestions too (`suggest('')`),
+//     on focus, so the tags can be looked through without typing.
 
 import { t } from '../js/i18n.js';
+import { roomAround } from '../js/scroll-room.js';
 
 const TAG_RE = /^[a-z0-9][a-z0-9-]{0,59}$/;
 const SHOW = 8;
@@ -45,7 +58,16 @@ export class TagInput {
    * @param {(tags: string[]) => void} [o.onChange]
    * @param {string} [o.placeholder]
    */
-  constructor({ tags = [], suggest = null, exists = null, max = Infinity, onChange = null, placeholder = '' } = {}) {
+  constructor({
+    tags = [], suggest = null, exists = null, max = Infinity, onChange = null, placeholder = '',
+    toKey = null, labelOf = null, ranked = true, browse = false, show = SHOW,
+  } = {}) {
+    this._toKey = typeof toKey === 'function' ? toKey : toTag;
+    this._custom = typeof toKey === 'function';
+    this._labelOf = typeof labelOf === 'function' ? labelOf : (v) => v;
+    this._ranked = ranked !== false;
+    this._browse = browse === true;
+    this._show = Number.isFinite(show) && show > 0 ? show : SHOW;
     this._tags = [];
     this._suggest = suggest;
     this._exists = exists;
@@ -80,6 +102,9 @@ export class TagInput {
 
     this.el.addEventListener('click', (e) => { if (e.target === this.el || e.target === this._chips) this.input.focus(); });
     this.input.addEventListener('input', () => this._onInput());
+    // Browsing: the empty box lists the most used tags as it gets the focus.
+    this.input.addEventListener('focus', () => { if (this._browse && !this._picking && !this.input.value.trim()) this._refreshList(); });
+    this.input.addEventListener('click', () => { if (this._browse && this._list.hidden && !this.input.value.trim()) this._refreshList(); });
     this.input.addEventListener('keydown', (e) => this._onKey(e));
     this.input.addEventListener('paste', (e) => {
       const text = e.clipboardData?.getData('text') || '';
@@ -101,7 +126,7 @@ export class TagInput {
     this._tags = [];
     this._unknown.clear();
     for (const tag of Array.isArray(list) ? list : []) {
-      const tg = toTag(tag);
+      const tg = this._custom ? (typeof tag === 'string' ? tag : '') : toTag(tag);
       if (tg && !this._tags.includes(tg)) this._tags.push(tg);
     }
     this._paint();
@@ -121,7 +146,7 @@ export class TagInput {
 
   /** Add a word as a tag (once, cleaned); false when it is not one or there is no room. */
   add(word, { quiet = false } = {}) {
-    const tag = toTag(word);
+    const tag = this._toKey(word);
     if (!tag || this._tags.includes(tag) || this._tags.length >= this._max) return false;
     this._tags.push(tag);
     this._check(tag);
@@ -166,13 +191,16 @@ export class TagInput {
 
   _onKey(e) {
     const open = !this._list.hidden && this._items.length > 0;
+    // Browsing: Down opens the list again after a pick closed it (a list
+    // left open covered the field under the box: live check 2026-12-04).
+    if (e.key === 'ArrowDown' && !open && this._browse) { e.preventDefault(); this._refreshList(); return; }
     if (e.key === 'ArrowDown' && open) { e.preventDefault(); this._move(1); return; }
     if (e.key === 'ArrowUp' && open) { e.preventDefault(); this._move(-1); return; }
     if (e.key === 'Escape' && open) { e.preventDefault(); e.stopPropagation(); this._close(); return; }
     if (e.key === 'Enter' || (e.key === 'Tab' && this.input.value.trim())) {
       if (open && this._active >= 0) {
         e.preventDefault();
-        this.add(this._items[this._active]);
+        this.add(this._items[this._active].name);
         this.input.value = '';
         this._close();
         return;
@@ -198,12 +226,28 @@ export class TagInput {
   async _refreshList() {
     const q = this.input.value.trim();
     const token = ++this._token;
-    if (!q || typeof this._suggest !== 'function') { this._close(); return; }
+    if ((!q && !this._browse) || typeof this._suggest !== 'function' || this._disabled) { this._close(); return; }
     let found = [];
     try { found = await this._suggest(q); } catch { found = []; }
     if (token !== this._token) return;
-    this._items = rankSuggestions(q, (found || []).map((x) => (typeof x === 'string' ? x : x?.name)), this._tags);
-    this._active = this._items.length ? 0 : -1;
+    const rows = (Array.isArray(found) ? found : [])
+      .map((x) => (typeof x === 'string' ? { name: x } : x))
+      .filter((x) => x && typeof x.name === 'string' && x.name);
+    if (this._ranked) {
+      const byName = new Map(rows.map((r) => [r.name, r]));
+      this._items = rankSuggestions(q, rows.map((r) => r.name), this._tags).map((n) => byName.get(n) || { name: n });
+    } else {
+      const seen = new Set(this._tags);
+      this._items = [];
+      for (const r of rows) {
+        if (seen.has(r.name)) continue;
+        seen.add(r.name);
+        this._items.push(r);
+        if (this._items.length >= this._show) break;
+      }
+    }
+    // Browsing (nothing typed) highlights nothing: Enter / Tab go on as usual.
+    this._active = this._items.length && q ? 0 : -1;
     this._paintList();
   }
 
@@ -218,34 +262,73 @@ export class TagInput {
     const show = this._items.length > 0;
     this._list.hidden = !show;
     this.input.setAttribute('aria-expanded', String(show));
-    this._items.forEach((name, i) => {
+    this._items.forEach((item, i) => {
       const li = document.createElement('li');
       li.className = `es-taginput__opt${i === this._active ? ' es-taginput__opt--on' : ''}`;
       li.id = `${this._list.id}-${i}`;
+      li.dataset.value = item.name;
       li.setAttribute('role', 'option');
       li.setAttribute('aria-selected', String(i === this._active));
-      li.textContent = name;
+      if (item.hint) {
+        const text = document.createElement('span');
+        text.className = 'es-taginput__opt-label';
+        text.textContent = item.label ?? item.name;
+        const hint = document.createElement('span');
+        hint.className = 'es-taginput__opt-hint';
+        hint.textContent = item.hint;
+        li.append(text, hint);
+      } else {
+        li.textContent = item.label ?? item.name;
+      }
       li.addEventListener('mousedown', (e) => {
         e.preventDefault();          // keep the focus in the box
-        this.add(name);
+        this.add(item.name);
         this.input.value = '';
         this._close();
-        this.input.focus();
+        // Back in the box without listing again (a pick closes the list).
+        this._picking = true;
+        try { this.input.focus(); } finally { this._picking = false; }
       });
       this._list.appendChild(li);
     });
     if (this._active >= 0) this.input.setAttribute('aria-activedescendant', `${this._list.id}-${this._active}`);
     else this.input.removeAttribute('aria-activedescendant');
+    this._placeList();
+  }
+
+  /**
+   * Open the list upward when there is more room above the box than below
+   * in what shows it, and fit it to that room (the Filters popover cut it
+   * off at its bottom edge: live check 2026-12-04).
+   */
+  _placeList() {
+    const list = this._list;
+    list.classList.remove('es-taginput__list--up');
+    list.style.maxHeight = '';
+    if (list.hidden) return;
+    const room = roomAround(this.el);
+    if (!room) return;
+    const natural = list.getBoundingClientRect().height;
+    const below = room.below - 8;
+    const above = room.above - 8;
+    if (natural <= below) return;
+    if (above > below) {
+      list.classList.add('es-taginput__list--up');
+      if (natural > above) list.style.maxHeight = `${Math.max(80, Math.floor(above))}px`;
+    } else {
+      list.style.maxHeight = `${Math.max(80, Math.floor(below))}px`;
+    }
   }
 
   _paint() {
     this._chips.replaceChildren();
     for (const tag of this._tags) {
+      const shown = String(this._labelOf(tag) ?? tag);
       if (this._disabled) {
         const chip = document.createElement('span');
         chip.className = 'es-taginput__chip';
         chip.dataset.tag = tag;
-        chip.textContent = tag;
+        chip.textContent = shown;
         this._chips.appendChild(chip);
         continue;
       }
@@ -255,12 +338,12 @@ export class TagInput {
       chip.dataset.tag = tag;
       if (unknown) chip.title = t('eroscripts.tab.feeds.unknownTag');
       const text = document.createElement('span');
-      text.textContent = tag;
+      text.textContent = shown;
       const x = document.createElement('button');
       x.type = 'button';
       x.className = 'es-taginput__x';
       x.textContent = '×';
-      x.setAttribute('aria-label', t('eroscripts.tab.feeds.removeTag', { tag }));
+      x.setAttribute('aria-label', t('eroscripts.tab.feeds.removeTag', { tag: shown }));
       x.addEventListener('click', (e) => { e.stopPropagation(); this.remove(tag); this.input.focus(); });
       chip.append(text, x);
       this._chips.appendChild(chip);

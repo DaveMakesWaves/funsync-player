@@ -2374,35 +2374,42 @@ html.pfs-lock, html.pfs-lock body { overflow: hidden; }
 
 /* The arrow is a button for the row's other direction (forum #477), boxed so
    it reads as its own tap target; 40 x 34 inside the 44 px row. */
-.sheet__option-arrow {
+.sheet__option-dirs {
   flex-shrink: 0;
+  display: inline-flex;
+  gap: 6px;
+  margin: -6px -4px -6px 0;
+}
+/* 44 px: the phone's touch floor (DESIGN.md §2.3). */
+.sheet__option-dir {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  min-width: 40px;
-  height: 34px;
-  margin: -6px -4px -6px 0;
-  padding: 0 8px;
+  width: 44px;
+  height: 40px;
+  padding: 0;
   border: 1px solid var(--border);
   border-radius: 8px;
   background: transparent;
   color: var(--text-secondary);
   font: inherit;
-  font-size: 15px;
+  font-size: 16px;
   line-height: 1;
   cursor: pointer;
-  -webkit-tap-highlight-color: transparent;
 }
-.sheet__option-arrow:active {
+.sheet__option-dir:active {
   background: var(--accent-soft, rgba(255, 255, 255, 0.08));
 }
-.sheet__option-arrow:focus-visible {
+.sheet__option-dir:focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: 1px;
 }
-
-/* The selected row's arrow in the accent, as its wording. */
-.sheet__option--selected .sheet__option-arrow {
+/* The row's own order: pressed; on the chosen row it is the sort in use. */
+.sheet__option-dir[aria-pressed="true"] {
+  background: rgba(255, 255, 255, 0.06);
+  color: var(--text);
+}
+.sheet__option--selected .sheet__option-dir[aria-pressed="true"] {
   color: var(--accent);
   border-color: var(--accent);
 }

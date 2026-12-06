@@ -70,11 +70,11 @@ beforeEach(() => {
 });
 
 describe('the Tags on library cards box', () => {
-  it('fresh install: unticked, labelled, with its hint, in the Library group', async () => {
+  it('fresh install: unticked, labelled, with its hint, in Settings > Library > Tags', async () => {
     const box = tagsBox(await boot(null));
     expect(box).not.toBeNull();
     expect(box.checked).toBe(false);
-    expect(box.closest('#sp-sec-library')).not.toBeNull();
+    expect(box.closest('#sp-sec-tags')).not.toBeNull();
     expect(document.querySelector('label[for="sp-card-tags"]').textContent)
       .toBe(EN.settingsPanel.appearance.tagsOnCardsLabel);
     expect(document.getElementById(box.getAttribute('aria-describedby')).textContent)
@@ -118,14 +118,14 @@ describe('the two Tags from folder names boxes', () => {
     return { brackets: tab.querySelector('#sp-folder-tags-brackets'), whole: tab.querySelector('#sp-folder-tags-whole') };
   }
 
-  it('fresh install: both unticked, labelled, with hints, in the Library group; the store default is both off', async () => {
+  it('fresh install: both unticked, labelled, with hints, in Settings > Library > Tags; the store default is both off', async () => {
     const { brackets, whole } = boxes(await boot(null));
     for (const [box, label, hint] of [
       [brackets, 'folderTagsBracketsLabel', 'folderTagsBracketsHint'],
       [whole, 'folderTagsWholeLabel', 'folderTagsWholeHint'],
     ]) {
       expect(box.checked).toBe(false);
-      expect(box.closest('#sp-sec-library')).not.toBeNull();
+      expect(box.closest('#sp-sec-tags')).not.toBeNull();
       expect(document.querySelector(`label[for="${box.id}"]`).textContent).toBe(EN.settingsPanel.appearance[label]);
       expect(document.getElementById(box.getAttribute('aria-describedby')).textContent).toBe(EN.settingsPanel.appearance[hint]);
     }
@@ -161,7 +161,7 @@ describe('the Search also finds tags box', () => {
     document.body.appendChild(tab);
     const box = tab.querySelector('#sp-search-tags');
     expect(box.checked).toBe(false);
-    expect(box.closest('#sp-sec-library')).not.toBeNull();
+    expect(box.closest('#sp-sec-tags')).not.toBeNull();
     expect(document.querySelector('label[for="sp-search-tags"]').textContent).toBe(EN.settingsPanel.appearance.searchTagsLabel);
     expect(document.getElementById(box.getAttribute('aria-describedby')).textContent).toBe(EN.settingsPanel.appearance.searchTagsHint);
     expect(store.DEFAULTS.settings.library.searchTags).toBe(false);
@@ -183,12 +183,55 @@ describe('the Manage tags row', () => {
     document.body.appendChild(tab);
     const btn = tab.querySelector('#sp-manage-tags');
     expect(btn.textContent).toBe(EN.library.tagManagerButton);
-    expect(btn.closest('#sp-sec-library')).not.toBeNull();
+    expect(btn.closest('#sp-sec-tags')).not.toBeNull();
+    expect(tab.querySelector('#sp-sec-tags > .settings-panel__section-header').textContent).toBe(EN.settingsPanel.sources.tagsHeader);
+    expect(tab.querySelector('#sp-manage-tags-label')).toBeNull(); // the button says it; no label repeating it
+    expect(tab.querySelector('#sp-sec-library #sp-card-tags, #sp-sec-library #sp-search-tags')).toBeNull(); // out of Cards & lists
     btn.click();
     expect(onManageTags).toHaveBeenCalledTimes(1);
     document.body.innerHTML = '';
     const bare = new SettingsPanel({ settings, onLibraryDisplayChanged: () => {} })._buildAppearanceTab();
     document.body.appendChild(bare);
-    expect(bare.querySelector('#sp-manage-tags').closest('.settings-panel__field').hidden).toBe(true);
+    expect(bare.querySelector('#sp-manage-tags').closest('.settings-panel__tags-actions').hidden).toBe(true);
+  });
+});
+
+// "Resume videos opened from the library" (Xai, 2026-12-04): Settings >
+// Playback > Player, after "Autoplay on open". Read by app.js at each load
+// and save (library-resume.test.js); here, the row and the store.
+describe('the Resume videos opened from the library field', () => {
+  function resumeSelect(settings) {
+    const tab = new SettingsPanel({ settings })._buildPlaybackTab();
+    document.body.appendChild(tab);
+    return tab.querySelector('#sp-resume-library');
+  }
+
+  it('fresh install: Off, labelled, with its hint, in Playback > Player right after Autoplay on open', async () => {
+    const sel = resumeSelect(await boot(null));
+    expect(sel.value).toBe('off');
+    expect([...sel.options].map((o) => [o.value, o.textContent]))
+      .toEqual([['off', 'Off'], ['ask', 'Ask'], ['always', 'Always']]);
+    expect(sel.closest('#sp-sec-playback')).not.toBeNull();
+    expect(document.querySelector('label[for="sp-resume-library"]').textContent).toBe(EN.settingsPanel.playback.resumeLibraryLabel);
+    expect(document.getElementById(sel.getAttribute('aria-describedby')).textContent).toBe(EN.settingsPanel.playback.resumeLibraryHint);
+    const fields = [...document.querySelectorAll('#sp-sec-playback > .settings-panel__field')];
+    const at = fields.indexOf(sel.closest('.settings-panel__field'));
+    expect(fields[at - 1].querySelector('#sp-autoplay-on-open')).not.toBeNull();
+  });
+
+  it('a choice is saved through to the store; a stored one shows', async () => {
+    const settings = await boot(null);
+    const sel = resumeSelect(settings);
+    sel.value = 'always';
+    sel.dispatchEvent(new Event('change'));
+    expect(store.getSetting('player.resumeFromLibrary')).toBe('always');
+    document.body.innerHTML = '';
+    expect(resumeSelect(await boot({ settings: { player: { resumeFromLibrary: 'ask' } } })).value).toBe('ask');
+  });
+
+  it('the store default is off, and the settings-panel fallback constant agrees', () => {
+    expect(store.DEFAULTS.settings.player.resumeFromLibrary).toBe('off');
+    const src = fs.readFileSync('renderer/components/settings-panel.js', 'utf8');
+    expect(src).toMatch(/'player\.resumeFromLibrary':\s*'off'/);
   });
 });

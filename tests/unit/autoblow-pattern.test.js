@@ -45,7 +45,7 @@ import {
 } from '../../renderer/js/pattern-source.js';
 import { makeLoadAppClass, buildLoadApp, fileItem } from './helpers/handy-load-app.js';
 import { liftCtorOptions } from './helpers/app-methods.js';
-import { patternChoicePlayer, orgasmChoiceInUse, readPatternChoice, choiceSource, scriptRangeAround } from '../../renderer/js/pattern-choice.js';
+import { patternChoicePlayer, orgasmChoiceInUse, readPatternChoice, choiceSource, scriptRangeAround, patternChoiceWrites } from '../../renderer/js/pattern-choice.js';
 import { teardownPlayback, isVideoInPip } from '../../renderer/js/pip-guard.js';
 import { shouldEnterMiniplayer } from '../../renderer/js/miniplayer.js';
 
@@ -82,6 +82,8 @@ const METHODS = [
   // the Autoblow's pattern path (xander4367 #466)
   '_autoblowPatternQueue', '_engageAutoblowPattern', '_engageAutoblowForOrgasm', '_engageAutoblowForEdge',
   '_releaseAutoblowPattern',
+  // parked patterns and the owed put-back (xander4367 #503 / #505, 2026-12-04)
+  '_autoblowParkedPatterns', '_restoreOwedAutoblow',
 ];
 
 let Lifted;
@@ -100,9 +102,12 @@ function recordingAutoblow() {
   const m = {
     connected: true,
     failUpload: false,
+    // Set to a promise: every upload waits for it (the cloud's 3 to 4 s, xander4367's log).
+    slowUploads: null,
     uploaded: [],
     uploadScript: vi.fn(async (content) => {
       await new Promise((r) => setTimeout(r, 0));
+      if (m.slowUploads) await m.slowUploads;
       if (m.failUpload) { sent.push('upload-failed'); return false; }
       m.uploaded.push(content);
       sent.push(`upload:${nameOf(content)}`);
@@ -129,8 +134,8 @@ beforeAll(() => {
   });
 });
 
-/** The app with an Autoblow, and the Handy connected or not. */
-async function build({ withHandy = false } = {}) {
+/** The app with an Autoblow, and the Handy connected or not; `parking`: X and Z parked after the video (as app.js builds it). */
+async function build({ withHandy = false, parking = false } = {}) {
   h.sdk = createFakeHandySdk();
   h.uploads = [];
   handy = attachFakeCloud(new HandyManager(), h.sdk);
@@ -157,7 +162,11 @@ async function build({ withHandy = false } = {}) {
   });
   sent = [];
   abm = recordingAutoblow();
-  ab = new AutoblowSync({ videoPlayer: app.videoPlayer, autoblowManager: abm });
+  ab = new AutoblowSync({
+    videoPlayer: app.videoPlayer,
+    autoblowManager: abm,
+    parkedPatterns: parking ? () => app._autoblowParkedPatterns() : null,
+  });
   app.autoblowManager = abm;
   app.autoblowSync = ab;
   clock = 0;
@@ -171,10 +180,13 @@ async function build({ withHandy = false } = {}) {
   globalThis.__liftedToasts = [];
 }
 
-afterEach(() => {
+afterEach(async () => {
   app?._fillerTest?.stop();
   app?._edgeLoop?.deactivate();
   app?.orgasmSwitch?.deactivate();
+  // A hold a test left on releases on the pattern queue: let it finish here,
+  // or its stop lands in the next test's record.
+  await settle();
   ab?.stop();
   engine?.stop();
   handy?._stopHealthCheck();
@@ -475,5 +487,259 @@ describe('Settings Test on the Autoblow', () => {
     abm.connected = false;
     expect(app._startFillerTest(SAMPLE, {})).toBe('no-devices');
     expect(sent).toEqual([]);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// xander4367 #503 / #505 and his main.log (2026-12-04): Z pressed while X's
+// release was still re-uploading the video's script found the engine stopped
+// and no hold to take over, so its release put nothing back and the video's
+// script never came back (pause and play did not bring it back either).
+describe('a put-back still on its way when the next press comes (xander4367\'s log)', () => {
+  beforeEach(() => build());
+
+  /** Resolvable gate for the slow uploads. */
+  function gate() {
+    let open;
+    const promise = new Promise((r) => { open = r; });
+    return { promise, open };
+  }
+
+  it('Z pressed while X\'s release re-uploads: Z takes the put-back on, and its release puts the video\'s script back', async () => {
+    await playAlpha();
+    configureX();
+    usePattern();
+    app._onOrgasmHold(true);
+    await settle();
+    expect(sent).toEqual(['upload:FIN', 'start@0']);
+    // X let go: the stop, then the video's script on its way up (slow).
+    const slow = gate();
+    abm.slowUploads = slow.promise;
+    app._onOrgasmHold(false);
+    await settle();
+    expect(sent.slice(2)).toEqual(['stop']);
+    expect(ab.restoreOwed).toBe(true);
+    // Z at once, while it travels.
+    app._onEdgeHold(true);
+    expect(app._edgeStoppedEngines, 'Z owes the video its script').toContain('autoblow');
+    slow.open();
+    abm.slowUploads = null;
+    await settle();
+    // X's put-back landed (nothing starts under Z), then Z's pattern.
+    expect(sent.slice(3)).toEqual(['stop', 'upload:A', 'upload:EDGE', 'start@0']);
+    expect(ab._active).toBe(false);
+    video.currentTime = 12;
+    app._onEdgeHold(false);
+    await settle();
+    // Before the fix nothing came after this: the script never came back.
+    expect(sent.slice(7)).toEqual(['stop', 'upload:A', 'start@12000']);
+    expect(ab._active).toBe(true);
+    expect(ab.restoreOwed).toBe(false);
+  });
+
+  it('X pressed again during its own slow put-back: the second release puts the script back', async () => {
+    await playAlpha();
+    configureX();
+    app._onOrgasmHold(true);
+    await settle();
+    const slow = gate();
+    abm.slowUploads = slow.promise;
+    app._onOrgasmHold(false);
+    await settle();
+    app._onOrgasmHold(true);
+    slow.open();
+    abm.slowUploads = null;
+    await settle();
+    app._onOrgasmHold(false);
+    await settle();
+    expect(sent.slice(-2)).toEqual(['upload:A', `start@${Math.round(video.currentTime * 1000)}`]);
+    expect(ab._active).toBe(true);
+  });
+
+  it('a put-back that fails is owed: it is tried again shortly, and a play brings it back', async () => {
+    await playAlpha();
+    configureX();
+    app._onOrgasmHold(true);
+    await settle();
+    abm.failUpload = true;
+    app._onOrgasmHold(false);
+    await settle();
+    expect(sent.slice(-2)).toEqual(['stop', 'upload-failed']);
+    expect(ab._active).toBe(false);
+    expect(ab.restoreOwed).toBe(true);
+    // Still failing at the retry (1.5 s later): still owed.
+    await new Promise((r) => setTimeout(r, 1600));
+    await settle();
+    expect(sent.at(-1)).toBe('upload-failed');
+    expect(ab.restoreOwed).toBe(true);
+    // The network is back; the next play (the 'playing' listener) puts it back.
+    abm.failUpload = false;
+    video.currentTime = 20;
+    await app._restoreOwedAutoblow();
+    await settle();
+    expect(sent.slice(-2)).toEqual(['upload:A', 'start@20000']);
+    expect(ab._active).toBe(true);
+    expect(ab.restoreOwed).toBe(false);
+    // Nothing owed any more: a play does nothing.
+    expect(app._restoreOwedAutoblow()).toBeNull();
+  });
+
+  it('nothing owed while X or Z is held: a play leaves the pattern alone', async () => {
+    await playAlpha();
+    configureX();
+    app._onOrgasmHold(true);
+    await settle();
+    expect(app._restoreOwedAutoblow()).toBeNull();
+    expect(sent).toEqual(['upload:FIN', 'start@0']);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Parked patterns (autoblow-park.js): the video's upload carries X's and Z's
+// patterns after the video's end, so a press starts the device there and a
+// release starts it back at the video's time, with no upload at either
+// (xander4367's log: 3 to 4.3 s of standing still at every press).
+describe('X and Z parked after the video', () => {
+  beforeEach(() => build({ parking: true }));
+
+  /** Alpha (120 s) open and playing, uploaded through the load path with X and Z set up. */
+  async function playParked({ edge = true } = {}) {
+    configureX();
+    if (edge) usePattern();
+    video.duration = 120;
+    await playAlpha();
+    const up = JSON.parse(abm.uploaded.at(-1));
+    return { up, slots: ab._parked };
+  }
+
+  it('the video\'s upload has the patterns after its end; the video\'s own points unchanged', async () => {
+    const { up, slots } = await playParked();
+    expect(Object.keys(slots).sort()).toEqual(['edge', 'orgasm']);
+    expect(up.actions.slice(0, 3)).toEqual(JSON.parse(SCRIPT_A).actions);
+    expect(slots.orgasm.startMs).toBeGreaterThanOrEqual(120000 + 10000);
+    expect(slots.edge.startMs).toBeGreaterThan(slots.orgasm.startMs + slots.orgasm.lengthMs);
+  });
+
+  it('X: no upload at the press, the device starts on the parked finisher; the release starts it back at the video\'s time', async () => {
+    const { slots } = await playParked();
+    app._onOrgasmHold(true);
+    await settle();
+    expect(sent).toEqual([`start@${slots.orgasm.startMs}`]);
+    expect(app._orgasmAutoblowStarting).toBe(false);
+    expect(ab._active).toBe(false);
+    video.currentTime = 33;
+    app._onOrgasmHold(false);
+    await settle();
+    expect(sent.slice(1)).toEqual(['stop', 'start@33000']);
+    expect(sent.some((x) => x.startsWith('upload'))).toBe(false);
+    expect(ab._active).toBe(true);
+  });
+
+  it('Z: no stop and no upload, its parked pattern at once; the release starts the video\'s script back', async () => {
+    const { slots } = await playParked();
+    app._onEdgeHold(true);
+    await settle();
+    expect(sent).toEqual([`start@${slots.edge.startMs}`]);
+    video.currentTime = 8;
+    app._onEdgeHold(false);
+    await settle();
+    expect(sent.slice(1)).toEqual(['stop', 'start@8000']);
+    expect(ab._active).toBe(true);
+  });
+
+  it('xander4367\'s sequence, X then Z at once: both parked, nothing to wait behind, and the script comes back', async () => {
+    const { slots } = await playParked();
+    app._onOrgasmHold(true);
+    await settle();
+    app._onOrgasmHold(false);
+    app._onEdgeHold(true);
+    await settle();
+    expect(sent).toEqual([`start@${slots.orgasm.startMs}`, 'stop', `start@${slots.edge.startMs}`]);
+    video.currentTime = 50;
+    app._onEdgeHold(false);
+    await settle();
+    expect(sent.slice(3)).toEqual(['stop', 'start@50000']);
+    expect(ab._active).toBe(true);
+  });
+
+  it('released on a paused video: stopped, the script still there; play starts it at the video\'s time', async () => {
+    await playParked();
+    app._onOrgasmHold(true);
+    await settle();
+    video.pause();
+    await settle();
+    app._onOrgasmHold(false);
+    await settle();
+    expect(sent.at(-1)).toBe('stop');
+    video.currentTime = 4;
+    video.play();
+    await settle();
+    expect(sent.at(-1)).toBe('start@4000');
+  });
+
+  it('a pattern changed since the upload goes up at the press as before; the release puts the video (with the current patterns) back', async () => {
+    await playParked();
+    app._settingsMap.set('player.edgePattern', { ...EDGE, speed: (EDGE.speed || 100) + 40 });
+    app._onEdgeHold(true);
+    await settle();
+    expect(sent[0]).toBe('stop');
+    expect(sent[1]).toBe('upload:other');
+    app._onEdgeHold(false);
+    await settle();
+    expect(sent.at(-2)).toBe('upload:other');
+    // Put back with the patterns parked again: Z's new one this time.
+    const up = JSON.parse(abm.uploaded.at(-1));
+    expect(up.actions.slice(0, 3)).toEqual(JSON.parse(SCRIPT_A).actions);
+    expect(ab.hasParked('edge')).toBe(true);
+    sent.length = 0;
+    app._onEdgeHold(true);
+    await settle();
+    expect(sent).toEqual([`start@${ab._parked.edge.startMs}`]);
+  });
+
+  it('Z following the script (measured at the press) is never parked; X still is', async () => {
+    configureX();
+    usePattern();
+    // "Follow the script" in the shared choice, written the way Settings writes it.
+    const get = (k) => app._settingsMap.get(k);
+    const choice = readPatternChoice('edge', patternChoicePlayer(get));
+    for (const w of patternChoiceWrites('edge', { ...choice, rangeMode: 'script' }, patternChoicePlayer(get))) app._settingsMap.set(w.key, w.value);
+    expect(readPatternChoice('edge', patternChoicePlayer(get)).rangeMode).toBe('script');
+    video.duration = 120;
+    await playAlpha();
+    expect(ab.hasParked('orgasm')).toBe(true);
+    expect(ab.hasParked('edge')).toBe(false);
+  });
+
+  it('the video\'s length unknown: nothing is parked (the patterns must start after the whole video), X uploads as before', async () => {
+    configureX();
+    video.duration = NaN;
+    await playAlpha();
+    expect(ab.hasParked('orgasm')).toBe(false);
+    app._onOrgasmHold(true);
+    await settle();
+    expect(sent).toEqual(['upload:FIN', 'start@0']);
+  });
+
+  it('a hold longer than the parked loop is started again in phase before it runs out, and stops with the release', async () => {
+    const intervals = [];
+    ab._setInterval = (fn, ms) => { intervals.push({ fn, ms }); return intervals.length; };
+    ab._clearInterval = (id) => { intervals[id - 1].cleared = true; };
+    let wall = 1_000_000;
+    ab._wallNow = () => wall;
+    const { slots } = await playParked({ edge: false });
+    app._onOrgasmHold(true);
+    await settle();
+    expect(intervals).toHaveLength(1);
+    const { fn, ms } = intervals[0];
+    expect(ms % slots.orgasm.loopMs).toBe(0);
+    expect(ms).toBeLessThan(slots.orgasm.lengthMs);
+    wall += ms + 250;   // 250 ms into the next loop
+    fn();
+    await settle();
+    expect(sent.at(-1)).toBe(`start@${slots.orgasm.startMs + 250}`);
+    app._onOrgasmHold(false);
+    await settle();
+    expect(intervals[0].cleared).toBe(true);
   });
 });

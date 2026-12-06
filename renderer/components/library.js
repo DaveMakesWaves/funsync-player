@@ -69,7 +69,9 @@ import {
   LibraryTagIndex, TAG_DATA_KEYS, TAG_FILTER_FACETS, SOURCE_FACET,
   emptyTagFilter, tagFilterActive, applyTagFilter, facetRows, subTagNoteText,
   TAG_FILTER_MODES, tagFilterMode,
+  POST_FILTERS, TAGGED_FILTERS, normalizeChoice, applyPostFilter, applyTaggedFilter,
 } from '../js/library-tag-filter.js';
+import { TagInput } from './tag-input.js';
 import { scriptMetaMap, scriptMetaVersion, onScriptMetaChanged, getScriptMeta } from '../js/script-meta-store.js';
 import {
   stashData, stashVersion, onStashChanged, isStashSettingPath, rehomeStash,
@@ -2145,7 +2147,8 @@ export class Library {
     if (items.length === 0 && this._videos && this._videos.length > 0) {
       const filtersActive = !!this._searchQuery || this._activeTab === 'unmatched' || this._activeTab === 'scripts' || (this._vrFilter && this._vrFilter !== 'all')
         || (this._mediaFilter && this._mediaFilter !== 'all')
-        || tagFilterActive(this._tagFilter) || this._stashFilterOn() || speedFitActive(this._speedFit);
+        || tagFilterActive(this._tagFilter) || this._stashFilterOn() || speedFitActive(this._speedFit)
+        || normalizeChoice(this._postFilter, POST_FILTERS) !== 'any' || normalizeChoice(this._taggedFilter, TAGGED_FILTERS) !== 'any';
       const empty = document.createElement('div');
       empty.className = 'library__empty';
       const text = document.createElement('div');
@@ -2930,9 +2933,13 @@ export class Library {
   // entries that were really 5 x 2 (Dave, 2026-08-06). `defaultDir` is the
   // direction each field is normally wanted in, applied when you pick it:
   // newest-first for date, A-Z for name, fastest-first for speed.
+  // File path and Play count (Xai, 2026-12-04): beside Name and Recently
+  // Added, the two they go with.
   static _SORT_OPTIONS = [
     { value: 'name',      defaultDir: 'asc' },
+    { value: 'filePath',  defaultDir: 'asc' },
     { value: 'dateAdded', defaultDir: 'desc' },
+    { value: 'playCount', defaultDir: 'desc' },
     { value: 'duration',  defaultDir: 'asc' },
     { value: 'avgSpeed',  defaultDir: 'desc', isSpeed: true },
     { value: 'maxSpeed',  defaultDir: 'desc', isSpeed: true },
@@ -2945,6 +2952,10 @@ export class Library {
   static _SORT_LABELS = {
     'name:asc': 'library.sortNameAsc',
     'name:desc': 'library.sortNameDesc',
+    'filePath:asc': 'library.sortFilePathAsc',
+    'filePath:desc': 'library.sortFilePathDesc',
+    'playCount:desc': 'library.sortPlayCountDesc',
+    'playCount:asc': 'library.sortPlayCountAsc',
     'dateAdded:desc': 'library.sortDateAddedDesc',
     'dateAdded:asc': 'library.sortDateAddedAsc',
     'duration:asc': 'library.sortDurationAsc',
@@ -3010,10 +3021,6 @@ export class Library {
       console.warn('[Library] the sort was not saved:', err?.message || err);
     }
   }
-
-  // The Tags filter shows this many rows per facet (most used first, and
-  // every ticked one) until "Show all (n)"; the find box lists every match.
-  static _TAG_FACET_LIMIT = 10;
 
   // A card's (or list row's) tag line shows this many tags, then "+N".
   static _CARD_TAG_LIMIT = 3;
@@ -3109,15 +3116,20 @@ export class Library {
         const selected = row.field === curField;
         row.radio.checked = selected;
         row.text.textContent = labelFor(row.field, dir);
-        row.arrow.textContent = dir === 'asc' ? '↑' : '↓';
         row.item.classList.toggle('library__picker-item--selected', selected);
         // Only the selected row is re-clickable to flip, so only it needs
         // to advertise that.
         const switchTo = t('library.sortSwitchTo', { order: labelFor(row.field, dir === 'asc' ? 'desc' : 'asc') });
         row.item.title = selected ? switchTo : '';
-        // The arrow button is the other direction on every row (forum #477).
-        row.arrow.title = switchTo;
-        row.arrow.setAttribute('aria-label', switchTo);
+        // Each arrow names its own order, and the row's current one is
+        // pressed (the v0.12.0 design review: one arrow that was the other
+        // direction read either way round).
+        for (const b of row.dirButtons) {
+          const label = labelFor(row.field, b.dataset.dir);
+          b.title = label;
+          b.setAttribute('aria-label', label);
+          b.setAttribute('aria-pressed', String(b.dataset.dir === dir));
+        }
       }
       labelEl.firstChild?.remove?.();
       labelEl.textContent = labelFor(curField, dirs[curField]);
@@ -3142,19 +3154,28 @@ export class Library {
       const text = document.createElement('span');
       text.className = 'library__picker-item-label';
 
-      // The arrow shows the row's direction and is a button for the other
-      // one, boxed so it reads as one (Eroto, forum #477, 2026-12-03: Avg
-      // Speed Slow-Fast took picking Fast-Slow, reopening the menu and
-      // clicking it again; "I'd like it if I could just open the menu and
-      // tap the down arrow"). A button inside the label: its click never
-      // reaches the radio, so it is not also a pick of the row.
-      const arrow = document.createElement('button');
-      arrow.type = 'button';
-      arrow.className = 'library__sort-arrow';
+      // Both directions as buttons, the row's current one pressed: any
+      // order in one click (Eroto, forum #477, 2026-12-03: "just open the
+      // menu and tap the down arrow"). Two, not one arrow that meant "the
+      // other way": that read either way round (v0.12.0 design review).
+      // Buttons inside the label: their click never reaches the radio, so
+      // one is not also a pick of the row.
+      const dirsEl = document.createElement('span');
+      dirsEl.className = 'library__sort-dirs';
+      dirsEl.setAttribute('role', 'group');
+      const dirButtons = [['asc', '↑'], ['desc', '↓']].map(([dir, glyph]) => {
+        const b = document.createElement('button');
+        b.type = 'button';
+        b.className = 'library__sort-dir';
+        b.dataset.dir = dir;
+        b.textContent = glyph;
+        dirsEl.appendChild(b);
+        return b;
+      });
 
-      item.append(radio, text, arrow);
+      item.append(radio, text, dirsEl);
       pop.appendChild(item);
-      rows.push({ field: opt.value, item, radio, text, arrow });
+      rows.push({ field: opt.value, item, radio, text, dirButtons });
 
       // Selecting a DIFFERENT field. Fires for mouse (via the label) and for
       // keyboard arrow-key navigation, which a click handler alone misses.
@@ -3167,23 +3188,26 @@ export class Library {
         if (!this._scanning) this._applyFilters();
       });
 
-      // This field in the other direction, in one click. Another field's
-      // arrow is a pick (the menu closes, as picking its row does); the
-      // chosen row's arrow flips it and the menu stays open, as clicking
-      // that row again does.
-      arrow.addEventListener('click', (e) => {
-        e.preventDefault();
-        e.stopPropagation();
-        if (radio.disabled || arrow.disabled) return;
-        const [curField] = this._sortParts();
-        const dirs = this._ensureSortDirs();
-        dirs[opt.value] = dirs[opt.value] === 'asc' ? 'desc' : 'asc';
-        this._sortKey = `${opt.value}:${dirs[opt.value]}`;
-        refresh();
-        this._saveSort();
-        if (curField !== opt.value) this._closePicker(pop, btn);
-        if (!this._scanning) this._applyFilters();
-      });
+      // This field in that order, in one click. Another field's arrow is a
+      // pick (the menu closes, as picking its row does); the chosen row's
+      // arrows change its order and the menu stays open, as clicking that
+      // row again does. The order it already has: nothing to do.
+      for (const b of dirButtons) {
+        b.addEventListener('click', (e) => {
+          e.preventDefault();
+          e.stopPropagation();
+          if (radio.disabled || b.disabled) return;
+          const [curField, curDir] = this._sortParts();
+          const dir = b.dataset.dir;
+          if (curField === opt.value && curDir === dir) return;
+          this._ensureSortDirs()[opt.value] = dir;
+          this._sortKey = `${opt.value}:${dir}`;
+          refresh();
+          this._saveSort();
+          if (curField !== opt.value) this._closePicker(pop, btn);
+          if (!this._scanning) this._applyFilters();
+        });
+      }
 
       // Re-clicking the ALREADY-selected row flips its direction. `change`
       // never fires for an already-checked radio, so these two don't
@@ -3248,60 +3272,57 @@ export class Library {
 
     pop.replaceChildren();
 
-    const tabSection = this._buildPickerSection(t('library.filterMatchStatus'), 'tab', [
-      { value: 'all', label: t('library.filterAll') },
-      { value: 'matched', label: t('library.filterMatched') },
-      { value: 'unmatched', label: t('library.filterUnmatched') },
-      // Scripts no video uses, as cards to play and put in playlists (Dave,
-      // 2026-11-26: "lets have one called scripts which is just scripts so
-      // somone can still make playlists etc with them").
-      { value: 'scripts', label: t('library.filterScripts') },
-    ], () => this._activeTab, (val) => {
-      // Reuse the existing tab switcher — preserves all downstream
-      // behaviour (sort options re-disable on unmatched, etc.).
-      this._switchTab(val);
-      this._renderFilterChips();
-      this._updateFiltersBadge();
-    });
-    pop.appendChild(tabSection);
-
-    const vrSection = this._buildPickerSection(t('library.filterVR'), 'vr', [
-      { value: 'all', label: t('library.filterAll') },
-      { value: 'vr', label: t('library.filterVROnly') },
-      { value: 'flat', label: t('library.filterNonVR') },
-    ], () => this._vrFilter || 'all', (val) => {
-      this._vrFilter = val;
-      this._renderFilterChips();
-      this._updateFiltersBadge();
-      if (!this._scanning) this._applyFilters();
-    });
-    pop.appendChild(vrSection);
-
+    // The EroScripts tab's Filters, the same parts (Xai, 2026-12-04: "a tag
+    // box and an exclude-tag box with suggestions, plus small dropdowns ...
+    // instead of the long checkbox lists that scroll forever on a big tag
+    // set"; the v0.12.0 design review): one grid of labelled dropdowns
+    // (`es-tool`, as that tab's), the fields a choice needs shown only once
+    // it is made, then Tags with its two boxes. Every value is a chip under
+    // the header (each x takes one off); the badge counts them.
+    const all = t('library.filterAll');
+    const grid = document.createElement('div');
+    grid.className = 'library__filters-grid';
+    grid.append(
+      this._filterField('tab', t('library.filterMatchStatus'), [
+        ['all', all],
+        ['matched', t('library.filterMatched')],
+        ['unmatched', t('library.filterUnmatched')],
+        // Scripts no video uses, as cards to play and put in playlists (Dave,
+        // 2026-11-26: "lets have one called scripts which is just scripts so
+        // somone can still make playlists etc with them").
+        ['scripts', t('library.filterScripts')],
+      // The tab switcher: sort options follow, chips, badge and grid too.
+      ], (val) => this._switchTab(val)),
+      this._filterField('vr', t('library.filterVR'), [
+        ['all', all], ['vr', t('library.filterVROnly')], ['flat', t('library.filterNonVR')],
+      ], (val) => { this._vrFilter = val; this._filterChanged(); }),
+    );
     // Where it plays from (2026-11-23): only once there are saved streams.
     if ((this._settings.get(SETTING_STREAMS) || []).length) {
-      pop.appendChild(this._buildPickerSection(t('library.streams.filterTitle'), 'media', [
-        { value: 'all', label: t('library.filterAll') },
-        { value: 'local', label: t('library.streams.filterLocal') },
-        { value: 'streams', label: t('library.streams.filterStreams') },
-      ], () => this._mediaFilter || 'all', (val) => {
-        this._mediaFilter = val;
-        this._renderFilterChips();
-        this._updateFiltersBadge();
-        if (!this._scanning) this._applyFilters();
-      }));
+      grid.appendChild(this._filterField('media', t('library.streams.filterTitle'), [
+        ['all', all], ['local', t('library.streams.filterLocal')], ['streams', t('library.streams.filterStreams')],
+      ], (val) => { this._mediaFilter = val; this._filterChanged(); }));
     }
+    // Videos still to tag (Xai's request 8): no post linked, no tags at all.
+    grid.append(
+      this._filterField('post', t('library.filterPost'), [
+        ['any', all], ['linked', t('library.filterPostLinked')], ['unlinked', t('library.filterPostUnlinked')],
+      ], (val) => { this._postFilter = normalizeChoice(val, POST_FILTERS); this._filterChanged(); }),
+      this._filterField('tagged', t('library.filterTagged'), [
+        ['any', all], ['tagged', t('library.filterTaggedYes')], ['untagged', t('library.filterTaggedNo')],
+      ], (val) => { this._taggedFilter = normalizeChoice(val, TAGGED_FILTERS); this._filterChanged(); }),
+      // Device speed (forum #486): its two more fields only with a device.
+      ...this._buildSpeedFitFields(),
+      // Stash (the "next" lot): only while Stash is on.
+      ...this._buildStashFields(),
+    );
+    pop.appendChild(grid);
 
-    // Stash (the "next" lot): "Rated N stars or more" and "Organised in
-    // Stash"; the section shows only while Stash is on.
-    pop.appendChild(this._buildStashPickerSection());
-
-    // Device speed (forum #486): scripts a device can play, or too fast for it.
-    pop.appendChild(this._buildSpeedFitPickerSection());
-
-    // Tags (P1, Round 3): facet groups with counts, a find box, Category and
-    // "Tags from". Its rows are built as the picker opens, from the one tag
-    // index, so a header render costs nothing and the counts are current.
+    // Tags: the include and exclude boxes, Category, "Tags from", All / Any
+    // and the tag manager. Category and "Tags from" are filled as the picker
+    // opens, from the one tag index, so a header render costs nothing.
     pop.appendChild(this._buildTagsPickerSection());
+    this._syncFilterFields();
 
     btn.addEventListener('click', (e) => {
       e.stopPropagation();
@@ -3311,6 +3332,82 @@ export class Library {
     this._wirePickerDismissal(pop, btn);
 
     this._updateFiltersBadge();
+  }
+
+  /**
+   * One labelled dropdown of the Filters (the EroScripts tab's `es-tool`):
+   * `<label data-filter=key>` with its name and a `<select
+   * data-filter-select=key>`. `_syncFilterFields` sets its value and marks it
+   * while it filters (`es-tool__select--set`).
+   */
+  _filterField(key, label, options, onChange) {
+    const field = document.createElement('label');
+    field.className = 'es-tool library__filter';
+    field.dataset.filter = key;
+    const name = document.createElement('span');
+    name.className = 'es-tool__label';
+    name.textContent = label;
+    const sel = document.createElement('select');
+    sel.className = 'es-tool__select';
+    sel.dataset.filterSelect = key;
+    for (const [value, text] of options) {
+      const o = document.createElement('option');
+      o.value = value;
+      o.textContent = text;
+      sel.appendChild(o);
+    }
+    sel.addEventListener('change', () => onChange(sel.value));
+    field.append(name, sel);
+    return field;
+  }
+
+  /** After a dropdown changed a filter: the fields, chips, badge and grid follow. */
+  _filterChanged() {
+    this._syncFilterFields();
+    this._renderFilterChips();
+    this._updateFiltersBadge();
+    if (!this._scanning) this._applyFilters();
+  }
+
+  /**
+   * Every dropdown of the Filters shows the state (a chip's x, Clear filters,
+   * the tab switch, Stash turned off changed it), marked while it filters;
+   * Device speed's two more fields show only with a device, Stash's only
+   * while Stash is on.
+   */
+  _syncFilterFields() {
+    const pop = this._container?.querySelector('#library-filters-pop');
+    if (!pop) return;
+    const speed = normalizeSpeedFit(this._speedFitState());
+    const stash = this._stashFilterState();
+    const tags = this._tagFilterState();
+    // key -> [value now, value that filters nothing]
+    const values = {
+      tab: [this._activeTab || 'all', 'all'],
+      vr: [this._vrFilter || 'all', 'all'],
+      media: [this._mediaFilter || 'all', 'all'],
+      post: [normalizeChoice(this._postFilter, POST_FILTERS), 'any'],
+      tagged: [normalizeChoice(this._taggedFilter, TAGGED_FILTERS), 'any'],
+      device: [speed.device || '', ''],
+      show: [speed.show, speed.show],
+      'stash-rating': [String(stashMinStars(stash)), '0'],
+      'stash-organised': [stash.organized === true ? 'yes' : 'any', 'any'],
+      category: [tags.categories[0] ?? '', ''],
+      source: [tags.sources[0] ?? '', ''],
+    };
+    for (const sel of pop.querySelectorAll('select[data-filter-select]')) {
+      const v = values[sel.dataset.filterSelect];
+      if (!v) continue;
+      if (sel.value !== String(v[0])) sel.value = String(v[0]);
+      sel.classList.toggle('es-tool__select--set', String(v[0]) !== String(v[1]));
+    }
+    const deviceOn = !!speed.device;
+    for (const el of pop.querySelectorAll('.library__filter--speedfit-more')) el.hidden = !deviceOn;
+    const pct = pop.querySelector('.library__speedfit-percent-input');
+    if (pct && (document.activeElement !== pct || pct.value === '')) pct.value = String(speed.percent);
+    const stashOn = this._stashOn();
+    for (const el of pop.querySelectorAll('.library__filter--stash')) el.hidden = !stashOn;
+    this._syncTagPickerChecks();
   }
 
   // --- The Stash filter and sorts (Stash "next" lot, 2026-11-19) ---
@@ -3349,66 +3446,26 @@ export class Library {
     return index;
   }
 
-  /** The Filters picker's Stash section: a rating row group and "Organised in Stash". */
-  _buildStashPickerSection() {
-    const sec = document.createElement('section');
-    sec.className = 'library__picker-section library__picker-section--stash';
-    sec.dataset.filter = 'stash';
-    const heading = document.createElement('h3');
-    heading.className = 'library__picker-section-title';
-    heading.id = 'library-filter-stash-title';
-    heading.textContent = t('library.filterStash');
-    sec.setAttribute('aria-labelledby', heading.id);
-    sec.appendChild(heading);
-
-    const group = document.createElement('div');
-    group.className = 'library__picker-options';
-    group.setAttribute('role', 'radiogroup');
-    group.setAttribute('aria-label', t('library.filterStashRating'));
+  /** The Filters' Stash fields: "Stash rating" and "Organised in Stash" (shown while Stash is on). */
+  _buildStashFields() {
+    const ratings = [];
     for (let stars = 0; stars <= STASH_MAX_STARS; stars++) {
-      const lbl = document.createElement('label');
-      lbl.className = 'library__picker-item';
-      lbl.dataset.value = String(stars);
-      const radio = document.createElement('input');
-      radio.type = 'radio';
-      radio.name = 'library-filter-stash-rating';
-      radio.value = String(stars);
-      radio.addEventListener('change', () => {
-        if (radio.checked) this._setStashFilter({ minStars: stars });
-      });
-      const txt = document.createElement('span');
-      txt.textContent = stars === 0
+      ratings.push([String(stars), stars === 0
         ? t('library.filterStashRatingAny')
-        : t('library.filterStashRatingAtLeast', { count: stars });
-      lbl.append(radio, txt);
-      group.appendChild(lbl);
+        : t('library.filterStashRatingAtLeast', { count: stars })]);
     }
-    sec.appendChild(group);
-
-    const org = document.createElement('label');
-    org.className = 'library__picker-item';
-    const box = document.createElement('input');
-    box.type = 'checkbox';
-    box.dataset.filterKey = 'stash-organized';
-    box.addEventListener('change', () => this._setStashFilter({ organized: box.checked }));
-    const orgText = document.createElement('span');
-    orgText.textContent = t('library.filterStashOrganised');
-    org.append(box, orgText);
-    sec.appendChild(org);
-
-    this._syncStashPickerSection(sec);
-    return sec;
+    const rating = this._filterField('stash-rating', t('library.filterStashRating'), ratings,
+      (val) => this._setStashFilter({ minStars: Number(val) || 0 }));
+    const organised = this._filterField('stash-organised', t('library.filterStashOrganised'), [
+      ['any', t('library.filterAll')], ['yes', t('library.filterStashOrganisedOnly')],
+    ], (val) => this._setStashFilter({ organized: val === 'yes' }));
+    for (const f of [rating, organised]) f.classList.add('library__filter--stash');
+    return [rating, organised];
   }
 
-  /** The Stash section follows the switch and the state (a chip's ×, Clear filters, Stash off). */
-  _syncStashPickerSection(sec = this._container?.querySelector('#library-filters-pop .library__picker-section--stash')) {
-    if (!sec) return;
-    sec.hidden = !this._stashOn();
-    const state = this._stashFilterState();
-    const min = String(stashMinStars(state));
-    for (const radio of sec.querySelectorAll('input[name="library-filter-stash-rating"]')) radio.checked = radio.value === min;
-    const box = sec.querySelector('input[data-filter-key="stash-organized"]');
-    if (box) box.checked = state.organized === true;
+  /** The Stash fields follow the switch and the state (a chip's ×, Clear filters, Stash off). */
+  _syncStashPickerSection() {
+    this._syncFilterFields();
   }
 
   /** Change the Stash filter (a picker row, a chip's ×): the picker, chips, badge and grid follow. */
@@ -3445,88 +3502,48 @@ export class Library {
     return DEVICE_SPEEDS[id]?.label || String(id);
   }
 
-  _buildSpeedFitPickerSection() {
-    const sec = document.createElement('section');
-    sec.className = 'library__picker-section library__picker-section--speedfit';
-    sec.dataset.filter = 'speedfit';
-    const heading = document.createElement('h3');
-    heading.className = 'library__picker-section-title';
-    heading.id = 'library-filter-speedfit-title';
-    heading.textContent = t('library.filterSpeedFit');
-    sec.setAttribute('aria-labelledby', heading.id);
-    sec.appendChild(heading);
+  /**
+   * The Filters' Device speed fields: the device, then (once one is chosen,
+   * the v0.12.0 design review: they sat there disabled before) what to show,
+   * the share of moving time allowed over its top speed, and the note.
+   */
+  _buildSpeedFitFields() {
+    const device = this._filterField('device', t('library.filterSpeedFit'), [
+      // "All", as every other field's off choice says (the v0.12.0 design
+      // review: "Any device (off)" was the one exception).
+      ['', t('library.filterAll')],
+      ...FIT_DEVICES.map((id) => [id, this._speedFitDeviceName(id)]),
+    ], (val) => this._setSpeedFit({ device: val || null }));
+    const show = this._filterField('show', t('library.filterSpeedFitShowAria'), [
+      ['fits', t('library.filterSpeedFitFits')],
+      ['tooFast', t('library.filterSpeedFitTooFast')],
+    ], (val) => this._setSpeedFit({ show: val }));
+    show.classList.add('library__filter--speedfit-more');
 
-    const radios = (name, aria, options, onPick) => {
-      const group = document.createElement('div');
-      group.className = 'library__picker-options';
-      group.setAttribute('role', 'radiogroup');
-      group.setAttribute('aria-label', aria);
-      for (const { value, label } of options) {
-        const lbl = document.createElement('label');
-        lbl.className = 'library__picker-item';
-        lbl.dataset.value = value;
-        const radio = document.createElement('input');
-        radio.type = 'radio';
-        radio.name = name;
-        radio.value = value;
-        radio.addEventListener('change', () => { if (radio.checked) onPick(value); });
-        const txt = document.createElement('span');
-        txt.textContent = label;
-        lbl.append(radio, txt);
-        group.appendChild(lbl);
-      }
-      return group;
-    };
-
-    sec.appendChild(radios('library-filter-speedfit-device', t('library.filterSpeedFitDeviceAria'), [
-      { value: '', label: t('library.filterSpeedFitOff') },
-      ...FIT_DEVICES.map((id) => ({ value: id, label: this._speedFitDeviceName(id) })),
-    ], (value) => this._setSpeedFit({ device: value || null })));
-
-    const show = radios('library-filter-speedfit-show', t('library.filterSpeedFitShowAria'), [
-      { value: 'fits', label: t('library.filterSpeedFitFits') },
-      { value: 'tooFast', label: t('library.filterSpeedFitTooFast') },
-    ], (value) => this._setSpeedFit({ show: value }));
-    show.classList.add('library__speedfit-show');
-    sec.appendChild(show);
-
-    const pctRow = document.createElement('label');
-    pctRow.className = 'library__picker-item library__speedfit-percent';
-    const pctText = document.createElement('span');
-    pctText.textContent = t('library.filterSpeedFitPercent');
+    const pctField = document.createElement('label');
+    pctField.className = 'es-tool library__filter library__filter--wide library__filter--speedfit-more';
+    pctField.dataset.filter = 'percent';
+    const pctName = document.createElement('span');
+    pctName.className = 'es-tool__label';
+    pctName.textContent = t('library.filterSpeedFitPercent');
     const pct = document.createElement('input');
     pct.type = 'number';
     pct.min = '0';
     pct.max = '100';
     pct.step = '1';
-    pct.className = 'library__speedfit-percent-input';
+    pct.className = 'es-tool__select library__speedfit-percent-input';
     pct.addEventListener('change', () => this._setSpeedFit({ percent: pct.value === '' ? undefined : Number(pct.value) }));
-    pctRow.append(pctText, pct);
-    sec.appendChild(pctRow);
+    pctField.append(pctName, pct);
 
     const hint = document.createElement('p');
-    hint.className = 'library__speedfit-hint';
+    hint.className = 'library__speedfit-hint library__filter--wide library__filter--speedfit-more';
     hint.textContent = t('library.filterSpeedFitHint');
-    sec.appendChild(hint);
-
-    this._syncSpeedFitPickerSection(sec);
-    return sec;
+    return [device, show, pctField, hint];
   }
 
-  /** The section follows the state (a chip's ×, Clear filters). */
-  _syncSpeedFitPickerSection(sec = this._container?.querySelector('#library-filters-pop .library__picker-section--speedfit')) {
-    if (!sec) return;
-    const state = normalizeSpeedFit(this._speedFitState());
-    for (const radio of sec.querySelectorAll('input[name="library-filter-speedfit-device"]')) radio.checked = radio.value === (state.device || '');
-    for (const radio of sec.querySelectorAll('input[name="library-filter-speedfit-show"]')) {
-      radio.checked = radio.value === state.show;
-      radio.disabled = !state.device;
-    }
-    const pct = sec.querySelector('.library__speedfit-percent-input');
-    if (pct) {
-      if (document.activeElement !== pct || pct.value === '') pct.value = String(state.percent);
-      pct.disabled = !state.device;
-    }
+  /** The Device speed fields follow the state (a chip's ×, Clear filters). */
+  _syncSpeedFitPickerSection() {
+    this._syncFilterFields();
   }
 
   /** Change the device-speed filter: the picker, chips, badge and grid follow. */
@@ -3615,6 +3632,24 @@ export class Library {
         ? t('library.filterChipSpeedTooFast', { device })
         : t('library.filterChipSpeedFits', { device }),
     }];
+  }
+
+  /** The "EroScripts post" and "Tagged" chips (Xai's request 8). */
+  _postTaggedChips() {
+    const chips = [];
+    const post = normalizeChoice(this._postFilter, POST_FILTERS);
+    if (post !== 'any') {
+      chips.push({
+        key: 'post',
+        label: t('library.filterChipFacet', {
+          facet: t('library.filterPost'),
+          value: t(post === 'linked' ? 'library.filterPostLinked' : 'library.filterPostUnlinked'),
+        }),
+      });
+    }
+    const tagged = normalizeChoice(this._taggedFilter, TAGGED_FILTERS);
+    if (tagged !== 'any') chips.push({ key: 'tagged', label: t(tagged === 'tagged' ? 'library.filterTaggedYes' : 'library.filterTaggedNo') });
+    return chips;
   }
 
   /** The Stash filter's chips (none while Stash is off). */
@@ -3847,29 +3882,32 @@ export class Library {
     if (tagFilterMode(state) === next) return false;
     state.mode = next;
     if (tagFilterActive(state)) this._tagFilterChanged();
-    else this._syncTagPickerChecks();
+    else this._syncFilterFields();
     return true;
   }
 
-  /** After the Tags filter changed: the chips, the badge, the picker's ticks, the grid. */
+  /** After the Tags filter changed: the chips, the badge, the Filters' fields and boxes, the grid. */
   _tagFilterChanged() {
-    this._syncTagPickerChecks();
+    this._syncFilterFields();
     this._renderFilterChips();
     this._updateFiltersBadge();
     if (!this._scanning) this._applyFilters();
   }
 
-  /** The picker's ticks follow the state (a chip's × or Clear filters changed it). */
+  /** The Tags part follows the state (a chip's x or Clear filters changed it): the boxes, All / Any. */
   _syncTagPickerChecks() {
     const sec = this._container?.querySelector('#library-filters-pop .library__picker-section--tags');
     if (!sec) return;
-    const on = new Set(this._tagChips().map((c) => c.key));
-    for (const box of sec.querySelectorAll('input[type="checkbox"][data-filter-key]')) {
-      box.checked = on.has(box.dataset.filterKey);
-    }
-    const mode = tagFilterMode(this._tagFilterState());
-    for (const radio of sec.querySelectorAll('input[type="radio"][data-tag-mode]')) {
-      radio.checked = radio.dataset.tagMode === mode;
+    const state = this._tagFilterState();
+    this._tagIncludeBox?.setTags(state.include);
+    this._tagExcludeBox?.setTags(state.exclude);
+    this._tagIncludeBox?.el.classList.toggle('es-tool__tags--set', state.include.length > 0);
+    this._tagExcludeBox?.el.classList.toggle('es-tool__tags--set', state.exclude.length > 0);
+    const mode = tagFilterMode(state);
+    for (const b of sec.querySelectorAll('[data-tag-mode]')) {
+      const on = b.dataset.tagMode === mode;
+      b.classList.toggle('es-seg__btn--on', on);
+      b.setAttribute('aria-checked', String(on));
     }
   }
 
@@ -3901,81 +3939,175 @@ export class Library {
     return true;
   }
 
-  /** The Tags section's shell in the Filters picker: heading, find box, groups. */
+  /**
+   * The Tags part of the Filters: its heading with All / Any and "Manage
+   * tags…", a box for the tags a video must have and one for those it must
+   * not (the EroScripts tab's Tags and Hide boxes: chips, suggestions from
+   * the one tag index with group and count, the most used shown on focus),
+   * then Category and "Tags from".
+   */
   _buildTagsPickerSection() {
     const sec = document.createElement('section');
     sec.className = 'library__picker-section library__picker-section--tags';
     sec.dataset.filter = 'tags';
+    const head = document.createElement('div');
+    head.className = 'library__tags-head';
     const heading = document.createElement('h3');
     heading.className = 'library__picker-section-title';
     heading.id = 'library-filter-tags-title';
     heading.textContent = t('library.filterTags');
     sec.setAttribute('aria-labelledby', heading.id);
-    sec.appendChild(heading);
 
     // All / Any (forum #486; Dave 2026-12-04): how the picks combine. All,
     // the default, is every pick (the length buckets either); Any is one.
+    // The EroScripts tab's segmented control.
     const mode = document.createElement('div');
-    mode.className = 'library__picker-options library__tag-mode';
+    mode.className = 'es-seg library__tag-mode';
     mode.setAttribute('role', 'radiogroup');
     mode.setAttribute('aria-label', t('library.filterTagsMatch'));
-    const modeLabel = document.createElement('span');
-    modeLabel.className = 'library__tag-mode-label';
-    modeLabel.textContent = t('library.filterTagsMatch');
-    modeLabel.setAttribute('aria-hidden', 'true');
-    mode.appendChild(modeLabel);
     for (const value of TAG_FILTER_MODES) {
-      const lbl = document.createElement('label');
-      lbl.className = 'library__picker-item';
-      lbl.dataset.value = value;
-      const radio = document.createElement('input');
-      radio.type = 'radio';
-      radio.name = 'library-filter-tag-mode';
-      radio.value = value;
-      radio.dataset.tagMode = value;
-      radio.checked = tagFilterMode(this._tagFilterState()) === value;
-      radio.addEventListener('change', () => {
-        if (radio.checked) this._setTagFilterMode(value);
-      });
-      const txt = document.createElement('span');
-      txt.textContent = t(value === 'any' ? 'library.filterTagsMatchAny' : 'library.filterTagsMatchAll');
-      lbl.append(radio, txt);
-      mode.appendChild(lbl);
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.className = 'es-seg__btn';
+      b.dataset.tagMode = value;
+      b.setAttribute('role', 'radio');
+      b.textContent = t(value === 'any' ? 'library.filterTagsMatchAny' : 'library.filterTagsMatchAll');
+      b.addEventListener('click', () => this._setTagFilterMode(value));
+      mode.appendChild(b);
     }
-    sec.appendChild(mode);
-
-    const find = document.createElement('input');
-    find.type = 'search';
-    find.className = 'library__tag-find';
-    find.placeholder = t('library.filterTagsFind');
-    find.setAttribute('aria-label', t('library.filterTagsFindAria'));
-    find.setAttribute('autocomplete', 'off');
-    find.spellcheck = false;
-    find.value = this._tagFindText || '';
-    find.addEventListener('input', () => {
-      this._tagFindText = find.value;
-      this._renderTagGroups();
+    // Left / Right move along, as a radio group does.
+    mode.addEventListener('keydown', (e) => {
+      if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return;
+      const btns = [...mode.querySelectorAll('[data-tag-mode]')];
+      const at = btns.indexOf(document.activeElement);
+      if (at < 0) return;
+      e.preventDefault();
+      const next = btns[(at + (e.key === 'ArrowRight' ? 1 : btns.length - 1)) % btns.length];
+      next.focus();
+      next.click();
     });
-    sec.appendChild(find);
 
-    const groups = document.createElement('div');
-    groups.className = 'library__tag-groups';
-    sec.appendChild(groups);
+    // The tag manager (forum #486): rename, merge, group, hide everywhere. A
+    // button, at the top of the part (the v0.12.0 design review: a link at
+    // the bottom of a long list).
+    const manage = document.createElement('button');
+    manage.type = 'button';
+    manage.className = 'library__tag-manage';
+    manage.textContent = t('library.tagManagerButton');
+    manage.addEventListener('click', () => this._openTagManager());
+    head.append(heading, mode, manage);
+    sec.appendChild(head);
+
+    const box = (labelKey, list, cls) => {
+      const field = document.createElement('div');
+      field.className = `es-tool es-tool--tags ${cls}`;
+      const name = document.createElement('span');
+      name.className = 'es-tool__label';
+      name.textContent = t(labelKey);
+      const input = new TagInput({
+        tags: this._tagFilterState()[list],
+        placeholder: t('library.filterTagsPlaceholder'),
+        suggest: (q) => this._tagSuggestions(q),
+        toKey: (word) => this._tagKeyFor(word),
+        labelOf: (key) => this._tagShownLabel(this._tagChipInfo(key)),
+        ranked: false,
+        browse: true,
+        show: 12,
+        onChange: (keys) => this._setTagList(list, keys),
+      });
+      input.el.classList.add('es-tool__tags');
+      if (list === 'exclude') input.el.classList.add('es-tool__tags--hide');
+      input.input.setAttribute('aria-label', t(labelKey));
+      field.append(name, input.el);
+      sec.appendChild(field);
+      return input;
+    };
+    this._tagIncludeBox = box('library.filterTagsInclude', 'include', 'library__tags-include');
+    this._tagExcludeBox = box('library.filterTagsExclude', 'exclude', 'es-tool--hide library__tags-exclude');
+
+    // Category and "Tags from": one each; their rows (with counts) are made
+    // as the picker opens (_renderTagsPickerBody).
+    const grid = document.createElement('div');
+    grid.className = 'library__filters-grid';
+    grid.append(
+      this._filterField('category', t('library.filterCategory'), [['', t('library.filterAll')]], (val) => {
+        const state = this._tagFilterState();
+        state.categories = val ? [val] : [];
+        this._tagFilterChanged();
+      }),
+      this._filterField('source', t('library.filterTagSource'), [['', t('library.filterAll')]], (val) => {
+        const state = this._tagFilterState();
+        state.sources = val ? [val] : [];
+        this._tagFilterChanged();
+      }),
+    );
+    sec.appendChild(grid);
 
     const note = document.createElement('p');
     note.className = 'library__tag-note';
     note.setAttribute('role', 'status');
     note.hidden = true;
     sec.appendChild(note);
-
-    // The tag manager (forum #486): rename, merge, group, hide everywhere.
-    const manage = document.createElement('button');
-    manage.type = 'button';
-    manage.className = 'library__tag-manage';
-    manage.textContent = t('library.tagManagerButton');
-    manage.addEventListener('click', () => this._openTagManager());
-    sec.appendChild(manage);
     return sec;
+  }
+
+  /**
+   * The tag box's suggestions, from the one tag index: what has the typed
+   * text (starting with it first), else the most used; each with its group
+   * and count. A tag already in either box is left out (it cannot be both).
+   */
+  _tagSuggestions(query) {
+    const result = this._tagIndexMemo().get();
+    const state = this._tagFilterState();
+    const taken = new Set([...state.include, ...state.exclude]);
+    const shown = (r) => this._tagShownLabel(r);
+    let rows = facetRows([...result.counts.values()].filter((r) => !taken.has(r.key)), query, shown);
+    const q = String(query || '').trim().toLowerCase();
+    if (q) {
+      const starts = rows.filter((r) => shown(r).toLowerCase().startsWith(q));
+      rows = [...starts, ...rows.filter((r) => !starts.includes(r))];
+    }
+    return rows.slice(0, 40).map((r) => {
+      let hint = `${this._tagFacetName(r.facet)} · ${r.count}`;
+      if (r.subTags > 0) {
+        const sub = subTagNoteText(r, t);
+        if (sub) hint += ` · ${sub}`;
+      }
+      return { name: r.key, label: shown(r), hint };
+    });
+  }
+
+  /**
+   * A word typed in a tag box (Enter / comma, or left there) as a tag key:
+   * a key the index has as it is, else the tag whose shown name it is
+   * (case aside), else the best suggestion for it; '' when none matches.
+   */
+  _tagKeyFor(word) {
+    const text = String(word ?? '').trim();
+    if (!text) return '';
+    const counts = this._tagIndexMemo().get().counts;
+    if (counts.has(text)) return text;
+    const state = this._tagFilterState();
+    if (state.include.includes(text) || state.exclude.includes(text)) return text;
+    const fold = text.toLowerCase();
+    for (const r of counts.values()) if (this._tagShownLabel(r).toLowerCase() === fold) return r.key;
+    return this._tagSuggestions(text)[0]?.name || '';
+  }
+
+  /** A tag box changed: its list becomes the filter's (chips named from the index). */
+  _setTagList(list, keys) {
+    const state = this._tagFilterState();
+    const kind = list === 'exclude' ? 'tag-not' : 'tag';
+    const before = state[list];
+    let changed = false;
+    for (const key of before) if (!keys.includes(key)) changed = this._setTagFilter(`${kind}:${key}`, false) || changed;
+    const counts = this._tagIndexMemo().get().counts;
+    for (const key of keys) {
+      if (before.includes(key)) continue;
+      const row = counts.get(key);
+      changed = this._setTagFilter(`${kind}:${key}`, true, row ? { facet: row.facet, label: row.label } : null) || changed;
+    }
+    if (changed) this._tagFilterChanged();
   }
 
   /**
@@ -4005,17 +4137,20 @@ export class Library {
   }
 
   /**
-   * Fill the Tags section from the one tag index: the counts are the number
-   * of library videos with each value (copies counted per path, before the
-   * duplicate-name collapse). Keeps the find box's text and the focused row.
+   * Fill the Tags part from the one tag index as the picker opens: Category
+   * and "Tags from" with their counts (the number of library videos with
+   * each, copies counted per path), the boxes from the state, and the note
+   * for a library with no tags and no categories at all.
    */
   _renderTagsPickerBody() {
-    const sec = this._container?.querySelector('#library-filters-pop .library__picker-section--tags');
+    const pop = this._container?.querySelector('#library-filters-pop');
+    const sec = pop?.querySelector('.library__picker-section--tags');
     if (!sec) return;
     const result = this._tagIndexMemo().get();
+    const state = this._tagFilterState();
     const libraryPaths = new Set((this._videos || []).map((v) => v.path));
+    const withCount = (label, count) => `${label} (${count})`;
 
-    const categories = [];
     const cats = typeof this._settings?.getCategories === 'function' ? (this._settings.getCategories() || []) : [];
     const assigned = typeof this._settings?.getAllVideoCategories === 'function' ? (this._settings.getAllVideoCategories() || {}) : {};
     const catCount = new Map();
@@ -4023,194 +4158,34 @@ export class Library {
       if (!libraryPaths.has(p) || !Array.isArray(ids)) continue;
       for (const id of new Set(ids)) catCount.set(id, (catCount.get(id) || 0) + 1);
     }
-    for (const cat of cats) {
-      const count = catCount.get(cat.id) || 0;
-      if (count > 0 || this._tagFilterState().categories.includes(cat.id)) {
-        categories.push({ key: `category:${cat.id}`, label: String(cat.name ?? ''), count, cat });
-      }
-    }
-
-    const byFacet = new Map();
-    for (const row of result.counts.values()) {
-      if (!byFacet.has(row.facet)) byFacet.set(row.facet, []);
-      byFacet.get(row.facet).push(row);
-    }
-    // A tag picked that no video has now (its last copy was removed) still
-    // shows, unticked by nobody, so its chip and its row agree.
-    for (const key of [...this._tagFilterState().include, ...this._tagFilterState().exclude]) {
-      if (result.counts.has(key)) continue;
-      const info = this._tagChipInfo(key);
-      if (!byFacet.has(info.facet)) byFacet.set(info.facet, []);
-      byFacet.get(info.facet).push({ key, facet: info.facet, label: info.label, count: 0 });
-    }
-
+    const categories = cats
+      .filter((c) => (catCount.get(c.id) || 0) > 0 || state.categories.includes(c.id))
+      .map((c) => [String(c.id), withCount(String(c.name ?? ''), catCount.get(c.id) || 0)]);
     const sources = SOURCE_FACET
-      .map((s) => ({ key: `source:${s}`, source: s, label: this._tagSourceName(s), count: result.sourceCounts[s] || 0 }))
-      .filter((r) => r.count > 0 || this._tagFilterState().sources.includes(r.source));
+      .filter((s) => (result.sourceCounts[s] || 0) > 0 || state.sources.includes(s))
+      .map((s) => [s, withCount(this._tagSourceName(s), result.sourceCounts[s] || 0)]);
 
-    this._tagPickerData = { categories, byFacet, sources };
-    const find = sec.querySelector('.library__tag-find');
-    if (find && find.value !== (this._tagFindText || '')) find.value = this._tagFindText || '';
-    this._renderTagGroups();
-  }
-
-  /** The facet groups, narrowed by the find box (no cap while finding). */
-  _renderTagGroups() {
-    const sec = this._container?.querySelector('#library-filters-pop .library__picker-section--tags');
-    const data = this._tagPickerData;
-    if (!sec || !data) return;
-    const groupsEl = sec.querySelector('.library__tag-groups');
-    const note = sec.querySelector('.library__tag-note');
-    const focusedKey = groupsEl.contains(document.activeElement) ? document.activeElement?.dataset?.filterKey : null;
-    groupsEl.replaceChildren();
-    const query = this._tagFindText || '';
-    const on = new Set(this._tagChips().map((c) => c.key));
-    const expanded = this._tagFacetsExpanded || (this._tagFacetsExpanded = new Set());
-    const LIMIT = Library._TAG_FACET_LIMIT;
-
-    // Tag facets: most used first. Category keeps your categories' order and
-    // "Tags from" its own (EroScripts, the script file, you).
-    const addGroup = (id, title, rows, rowKey, shown, mark = null, { ordered = false } = {}) => {
-      const visible = ordered
-        ? facetRows(rows, query, shown).sort((a, b) => rows.indexOf(a) - rows.indexOf(b))
-        : facetRows(rows, query, shown);
-      if (visible.length === 0) return;
-      const set = document.createElement('fieldset');
-      set.className = 'library__tag-facet';
-      set.dataset.facet = id;
-      const legend = document.createElement('legend');
-      legend.className = 'library__tag-facet-title';
-      legend.textContent = title;
-      set.appendChild(legend);
-      const capped = !query && !expanded.has(id) && visible.length > LIMIT;
-      // Ticked rows always show, even past the cap.
-      const list = capped
-        ? visible.filter((r, i) => i < LIMIT || on.has(rowKey(r)))
-        : visible;
-      for (const row of list) {
-        const key = rowKey(row);
-        const label = document.createElement('label');
-        label.className = 'library__picker-item library__tag-option';
-        const box = document.createElement('input');
-        box.type = 'checkbox';
-        box.dataset.filterKey = key;
-        box.checked = on.has(key);
-        box.setAttribute('aria-label', t('library.filterTagOptionAria', { label: shown(row), count: row.count }));
-        box.addEventListener('change', () => {
-          const info = row.facet ? { facet: row.facet, label: row.label } : null;
-          if (this._setTagFilter(key, box.checked, info)) this._tagFilterChanged();
-        });
-        label.appendChild(box);
-        if (mark) {
-          const m = mark(row);
-          if (m) label.appendChild(m);
-        }
-        const text = document.createElement('span');
-        text.className = 'library__tag-option-label';
-        text.textContent = shown(row);
-        label.appendChild(text);
-        // Stash's sub-tags (the opt-in "Use Stash's tag aliases and
-        // sub-tags", library-tag-filter.js): "includes N sub-tags", as text.
-        if (row.subTags > 0) {
-          const subNote = subTagNoteText(row, t);
-          if (subNote) {
-            const sub = document.createElement('span');
-            sub.className = 'library__tag-option-subtags';
-            sub.textContent = subNote;
-            label.appendChild(sub);
-            box.setAttribute('aria-label', `${box.getAttribute('aria-label')}, ${subNote}`);
-          }
-        }
-        const count = document.createElement('span');
-        count.className = 'library__tag-option-count';
-        count.setAttribute('aria-hidden', 'true');
-        count.textContent = String(row.count);
-        label.appendChild(count);
-        set.appendChild(label);
-      }
-      if (!query && visible.length > LIMIT) {
-        const more = document.createElement('button');
-        more.type = 'button';
-        more.className = 'library__tag-show-all';
-        more.dataset.filterKey = `more:${id}`;
-        more.textContent = expanded.has(id)
-          ? t('library.filterTagsShowFewer')
-          : t('library.filterTagsShowAll', { count: visible.length });
-        more.addEventListener('click', (e) => {
-          e.stopPropagation();
-          if (expanded.has(id)) expanded.delete(id); else expanded.add(id);
-          this._renderTagGroups();
-        });
-        set.appendChild(more);
-      }
-      groupsEl.appendChild(set);
+    const fill = (key, rows) => {
+      const sel = sec.querySelector(`select[data-filter-select="${key}"]`);
+      if (!sel) return;
+      const all = sel.querySelector('option[value=""]');
+      sel.replaceChildren(all, ...rows.map(([value, text]) => {
+        const o = document.createElement('option');
+        o.value = value;
+        o.textContent = text;
+        return o;
+      }));
+      // Nothing to choose: the field says so by having only "All".
+      sel.closest('.library__filter').hidden = rows.length === 0;
     };
+    fill('category', categories);
+    fill('source', sources);
 
-    addGroup('category', t('library.filterCategory'), data.categories, (r) => r.key, (r) => r.label, (r) => {
-      try {
-        return createCategoryMark(r.cat, { className: 'library__tag-category-mark', size: 10 });
-      } catch { return null; }
-    }, { ordered: true });
-    for (const facet of TAG_FILTER_FACETS) {
-      const rows = data.byFacet.get(facet);
-      if (rows?.length) addGroup(facet, this._tagFacetName(facet), rows, (r) => `tag:${r.key}`, (r) => this._tagShownLabel(r));
-    }
-    addGroup('source', t('library.filterTagSource'), data.sources, (r) => r.key, (r) => r.label, null, { ordered: true });
-
-    const empty = groupsEl.children.length === 0;
-    note.hidden = !empty;
-    if (empty) {
-      const nothing = data.categories.length === 0 && data.byFacet.size === 0 && data.sources.length === 0;
-      note.textContent = nothing || !query ? t('library.filterTagsEmpty') : t('library.filterTagsNoMatch', { query });
-    } else {
-      note.textContent = '';
-    }
-    if (focusedKey) {
-      for (const node of groupsEl.querySelectorAll('[data-filter-key]')) {
-        if (node.dataset.filterKey === focusedKey) { node.focus(); break; }
-      }
-    }
-  }
-
-  /**
-   * Build a labelled radio group for a filter dimension. Used by
-   * `_buildFiltersPicker` for both Tab and VR. Returns a section
-   * element ready to append.
-   */
-  _buildPickerSection(title, key, options, getValue, onChange) {
-    const sec = document.createElement('section');
-    sec.className = 'library__picker-section';
-    sec.dataset.filter = key;
-    const heading = document.createElement('h3');
-    heading.className = 'library__picker-section-title';
-    heading.textContent = title;
-    sec.appendChild(heading);
-    const group = document.createElement('div');
-    group.className = 'library__picker-options';
-    group.setAttribute('role', 'radiogroup');
-    group.setAttribute('aria-label', title);
-    const current = getValue();
-    for (const opt of options) {
-      const lbl = document.createElement('label');
-      lbl.className = 'library__picker-item';
-      lbl.dataset.value = opt.value;
-      const radio = document.createElement('input');
-      radio.type = 'radio';
-      radio.name = `library-filter-${key}`;
-      radio.value = opt.value;
-      radio.checked = current === opt.value;
-      radio.addEventListener('change', () => {
-        if (!radio.checked) return;
-        onChange(opt.value);
-      });
-      const txt = document.createElement('span');
-      txt.textContent = opt.label;
-      lbl.appendChild(radio);
-      lbl.appendChild(txt);
-      group.appendChild(lbl);
-    }
-    sec.appendChild(group);
-    return sec;
+    const note = sec.querySelector('.library__tag-note');
+    const nothing = result.counts.size === 0 && categories.length === 0;
+    note.hidden = !nothing;
+    note.textContent = nothing ? t('library.filterTagsEmpty') : '';
+    this._syncFilterFields();
   }
 
   /**
@@ -4246,11 +4221,16 @@ export class Library {
       },
       // One chip per value of the Stash filter (`stash-rating`,
       // `stash-organized`), then of the Tags filter (keyed `tag:<key>`, ...).
-      extra: [...this._stashChips(), ...this._speedFitChips(), ...this._tagChips()],
+      extra: [...this._postTaggedChips(), ...this._stashChips(), ...this._speedFitChips(), ...this._tagChips()],
       iconFactory: (_name, size) => icon(X, { width: size, height: size }),
       onRemove: (key) => {
         if (key === 'speed-fit') {
           this._setSpeedFit({ device: null });
+          return;
+        }
+        if (key === 'post' || key === 'tagged') {
+          if (key === 'post') this._postFilter = 'any'; else this._taggedFilter = 'any';
+          this._filterChanged();
           return;
         }
         if (this._isStashChipKey(key)) {
@@ -4272,15 +4252,11 @@ export class Library {
           return;
         } else if (key === 'vr') {
           this._vrFilter = 'all';
-          // Update the picker radio so reopening shows the new state.
-          const pop = this._container.querySelector('#library-filters-pop');
-          const radio = pop?.querySelector('input[name="library-filter-vr"][value="all"]');
-          if (radio) radio.checked = true;
         } else if (key === 'media') {
           this._mediaFilter = 'all';
-          const radio = this._container.querySelector('#library-filters-pop input[name="library-filter-media"][value="all"]');
-          if (radio) radio.checked = true;
         }
+        // The dropdown shows it, so reopening shows the new state.
+        this._syncFilterFields();
         this._renderFilterChips();
         this._updateFiltersBadge();
         if (!this._scanning) this._applyFilters();
@@ -4295,7 +4271,7 @@ export class Library {
     const n = countActiveFilters(
       { tab: this._activeTab, vr: this._vrFilter || 'all', media: this._mediaFilter || 'all' },
       { tab: 'all', vr: 'all', media: 'all' },
-      [...this._stashChips(), ...this._speedFitChips(), ...this._tagChips()],
+      [...this._postTaggedChips(), ...this._stashChips(), ...this._speedFitChips(), ...this._tagChips()],
     );
     if (n > 0) { badge.textContent = String(n); badge.hidden = false; }
     else { badge.hidden = true; }
@@ -8669,13 +8645,9 @@ export class Library {
     this._activeTab = tab;
     if (crossesScripts && this._selectMode) this._exitSelectMode();
 
-    // Sync the radio in the Filters picker (if currently rendered) so
-    // re-opening the dropdown reflects the new state. Defensive: the
-    // picker may not exist in early lifecycle paths.
-    const radio = this._container?.querySelector(
-      `#library-filters-pop input[name="library-filter-tab"][value="${tab}"]`,
-    );
-    if (radio) radio.checked = true;
+    // The Filters' Match status shows it (if the picker is rendered: it
+    // may not exist in early lifecycle paths).
+    this._syncFilterFields();
 
     this._syncSortForActiveTab({ reset: true });
     this._renderFilterChips();
@@ -8717,8 +8689,7 @@ export class Library {
       const disabled = (this._activeTab === 'unmatched' && isSpeed)
         || (this._activeTab === 'scripts' && radio.value !== 'name');
       radio.disabled = disabled;
-      const arrow = item.querySelector('.library__sort-arrow');
-      if (arrow) arrow.disabled = disabled;
+      for (const b of item.querySelectorAll('.library__sort-dir')) b.disabled = disabled;
       item.classList.toggle('library__picker-item--disabled', disabled);
     });
   }
@@ -8743,31 +8714,19 @@ export class Library {
     this._vrFilter = 'all';
     this._mediaFilter = 'all';
     this._searchGlobalOverride = false;
-    // The Tags filter too (its ticks follow in _syncTagPickerChecks below).
+    // The Tags filter, Stash's, the device-speed one (forum #486), and the
+    // post / tagged ones (Xai 8); the Filters' fields follow below.
     this._tagFilter = { ...emptyTagFilter(), labels: new Map() };
-    this._tagFindText = '';
-    const tagFind = this._container?.querySelector('#library-filters-pop .library__tag-find');
-    if (tagFind) tagFind.value = '';
-    this._syncTagPickerChecks?.();
-    // The Stash filter too (its picker rows follow).
     this._stashFilter = emptyStashFilter();
-    this._syncStashPickerSection?.();
-    // And the device-speed filter (forum #486).
     this._speedFit = emptySpeedFit();
-    this._syncSpeedFitPickerSection?.();
+    this._postFilter = 'any';
+    this._taggedFilter = 'any';
+    this._syncFilterFields?.();
     // Sync the search input + clear button if the panel is rendered
     const searchInput = this._container?.querySelector('.library__search-input');
     if (searchInput) searchInput.value = '';
     const searchClear = this._container?.querySelector('.library__search-clear');
     if (searchClear) searchClear.hidden = true;
-    // Sync the filters-picker radios to the cleared state.
-    const pop = this._container?.querySelector('#library-filters-pop');
-    if (pop) {
-      const tabRadio = pop.querySelector('input[name="library-filter-tab"][value="all"]');
-      if (tabRadio) tabRadio.checked = true;
-      const vrRadio = pop.querySelector('input[name="library-filter-vr"][value="all"]');
-      if (vrRadio) vrRadio.checked = true;
-    }
     // Back on 'all', so speed sorts are meaningful again — without this the
     // rows stayed disabled after clearing filters from the Unmatched tab.
     this._syncSortForActiveTab();
@@ -8822,7 +8781,11 @@ export class Library {
     this._pruneTagFilter(tagState);
     const tagActive = tagFilterActive(tagState);
     const tagsOnCards = this._showTagsOnCards();
-    const tagResult = (tagActive || tagsOnCards) ? this._tagIndexMemo().get() : null;
+    // "EroScripts post" and "Tagged" (Xai 8): the post records, the index.
+    const postMode = normalizeChoice(this._postFilter, POST_FILTERS);
+    const taggedMode = normalizeChoice(this._taggedFilter, TAGGED_FILTERS);
+    const postRecords = postMode !== 'any' ? (this._settings.get('library.scriptTags') || {}) : null;
+    const tagResult = (tagActive || tagsOnCards || taggedMode !== 'any') ? this._tagIndexMemo().get() : null;
     this._cardTagIndex = tagsOnCards ? tagResult.index : null;
     const categoriesOf = (p) => (typeof this._settings.getVideoCategories === 'function'
       ? this._settings.getVideoCategories(p) || [] : []);
@@ -8869,6 +8832,8 @@ export class Library {
       // with "Search also finds tags" on (forum #486; Dave's answer 4 was
       // "never", 2026-11-18): then the index's labels join its contextMap.
       if (tagActive) out = applyTagFilter(out, tagState, { index: tagResult.index, categoriesOf });
+      if (postMode !== 'any') out = applyPostFilter(out, postMode, postRecords);
+      if (taggedMode !== 'any') out = applyTaggedFilter(out, taggedMode, tagResult.index);
       if (this._searchQuery) {
         out = fuzzySearch(out, this._searchQuery, {
           searchPaths: true,
@@ -8901,7 +8866,8 @@ export class Library {
     this._sortKey = `${sortField}:${sortDir}`;
     // Stash's sorts read Stash's fields (none while Stash is off: then the
     // field was put back to Name by _effectiveSort).
-    const sortOptions = Library._isStashSort(sortField) ? { stash: this._stashFieldsIndex() } : {};
+    const sortOptions = Library._isStashSort(sortField) ? { stash: this._stashFieldsIndex() }
+      : sortField === 'playCount' ? { playCounts: this._settings.get('library.playCounts') || {} } : {};
     const countEl = this._container.querySelector('.library__video-count');
 
     // Keep the search-scope + folder-scope pills in sync with current state.

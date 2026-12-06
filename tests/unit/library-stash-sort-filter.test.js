@@ -78,9 +78,14 @@ const sortPop = () => container.querySelector('#library-sort-pop');
 const sortLabel = () => container.querySelector('#library-sort-btn .library__picker-label').textContent;
 const stashSortRows = () => [...sortPop().querySelectorAll('.library__picker-item[data-stash="true"]')];
 const filtersPop = () => container.querySelector('#library-filters-pop');
-const stashSection = () => filtersPop().querySelector('.library__picker-section--stash');
-const ratingRadio = (n) => stashSection().querySelector(`input[name="library-filter-stash-rating"][value="${n}"]`);
-const organisedBox = () => stashSection().querySelector('input[data-filter-key="stash-organized"]');
+// The Filters' Stash fields (dropdowns since the v0.12.0 design review):
+// "Stash rating" and "Organised in Stash", shown while Stash is on.
+const stashField = (key) => filtersPop().querySelector(`.library__filter[data-filter="${key}"]`);
+const ratingSelect = () => filtersPop().querySelector('select[data-filter-select="stash-rating"]');
+const organisedSelect = () => filtersPop().querySelector('select[data-filter-select="stash-organised"]');
+const stashHidden = () => stashField('stash-rating').hidden && stashField('stash-organised').hidden;
+const rating = () => ratingSelect().value;
+const organised = () => organisedSelect().value === 'yes';
 const chips = () => [...container.querySelectorAll('#library-chips .filter-chip')];
 const chip = (key) => chips().find((c) => c.dataset.filterKey === key);
 const badge = () => container.querySelector('#library-filters-badge');
@@ -120,12 +125,13 @@ function pickSort(field) {
   radio.click();
 }
 
-function choose(input) {
-  expect(input).toBeTruthy();
-  if (input.type === 'radio') input.checked = true;
-  else input.checked = !input.checked;
-  input.dispatchEvent(new Event('change', { bubbles: true }));
+function setSelect(sel, value) {
+  expect(sel).toBeTruthy();
+  sel.value = value;
+  sel.dispatchEvent(new Event('change', { bubbles: true }));
 }
+const chooseRating = (n) => setSelect(ratingSelect(), String(n));
+const chooseOrganised = (on = true) => setSelect(organisedSelect(), on ? 'yes' : 'any');
 
 beforeEach(() => {
   _setBundlesForTests('en', EN, EN);
@@ -155,9 +161,9 @@ afterEach(() => {
 describe('Stash off: the library is exactly as before', () => {
   it('no Stash sort rows, a hidden Stash section, no chips, and main is not even asked for the data', async () => {
     await boot({ enabled: false });
-    expect(sortPop().querySelectorAll('.library__picker-item')).toHaveLength(5);
+    expect(sortPop().querySelectorAll('.library__picker-item')).toHaveLength(Library._SORT_OPTIONS.length);
     expect(stashSortRows()).toEqual([]);
-    expect(stashSection().hidden).toBe(true);
+    expect(stashHidden()).toBe(true);
     expect(chips()).toEqual([]);
     expect(main.calls.filter(([n]) => n === STASH_API.data)).toEqual([]);
     expect(shown()).toEqual(byName(ALL));
@@ -165,13 +171,13 @@ describe('Stash off: the library is exactly as before', () => {
 });
 
 describe('Sort by Stash rating / Stash last played', () => {
-  it('two rows after the five, worded with their direction', async () => {
+  it('two rows after the library\'s own, worded with their direction', async () => {
     await boot();
     const rows = stashSortRows();
     expect(rows.map((r) => r.dataset.value)).toEqual(['stashRating', 'stashLastPlayed']);
     expect(rows.map((r) => r.querySelector('.library__picker-item-label').textContent))
       .toEqual(['Stash Rating High-Low', 'Recently Played in Stash']);
-    expect(sortPop().querySelectorAll('.library__picker-item')).toHaveLength(7);
+    expect(sortPop().querySelectorAll('.library__picker-item')).toHaveLength(Library._SORT_OPTIONS.length + 2);
   });
 
   it('Stash Rating High-Low orders the grid; flipping it keeps the unrated last', async () => {
@@ -220,19 +226,20 @@ describe('Sort by Stash rating / Stash last played', () => {
 });
 
 describe('Filters: "Rated N stars or more" and "Organised in Stash"', () => {
-  it('the section: Any rating, 1 to 5 stars, and the organised box', async () => {
+  it('the fields: Any rating, 1 to 5 stars, and Organised in Stash', async () => {
     await boot();
-    expect(stashSection().hidden).toBe(false);
-    expect(stashSection().querySelector('.library__picker-section-title').textContent).toBe('Stash');
-    const labels = [...stashSection().querySelectorAll('.library__picker-options label')].map((l) => l.textContent);
+    expect(stashHidden()).toBe(false);
+    expect(stashField('stash-rating').querySelector('.es-tool__label').textContent).toBe('Stash rating');
+    const labels = [...ratingSelect().options].map((o) => o.textContent);
     expect(labels).toEqual(['Any rating', 'Rated 1 star or more', 'Rated 2 stars or more', 'Rated 3 stars or more', 'Rated 4 stars or more', 'Rated 5 stars or more']);
-    expect(ratingRadio(0).checked).toBe(true);
-    expect(organisedBox().closest('label').textContent).toBe('Organised in Stash');
+    expect(rating()).toBe('0');
+    expect(stashField('stash-organised').querySelector('.es-tool__label').textContent).toBe('Organised in Stash');
+    expect([...organisedSelect().options].map((o) => o.textContent)).toEqual(['All', 'Organised only']);
   });
 
   it('4 stars or more: a chip, the badge, and only the linked videos rated 80 or 100', async () => {
     await boot();
-    choose(ratingRadio(4));
+    chooseRating(4);
     expect(chip('stash-rating').textContent).toBe('Stash: 4 stars or more');
     expect(badge().hidden).toBe(false);
     expect(badge().textContent).toBe('1');
@@ -241,46 +248,46 @@ describe('Filters: "Rated N stars or more" and "Organised in Stash"', () => {
 
   it('organised: its own chip; with 3 stars both must hold', async () => {
     await boot();
-    choose(organisedBox());
+    chooseOrganised();
     expect(chip('stash-organized').textContent).toBe('Organised in Stash');
     expect(shown()).toEqual(byName([P.large, P.tiny, P.small]));
-    choose(ratingRadio(3));
+    chooseRating(3);
     expect(shown()).toEqual(byName([P.large, P.small]));
     expect(badge().textContent).toBe('2');
   });
 
   it("a chip's × takes that one value off and the picker follows", async () => {
     await boot();
-    choose(organisedBox());
-    choose(ratingRadio(4));
+    chooseOrganised();
+    chooseRating(4);
     chip('stash-rating').click();
     expect(chip('stash-rating')).toBeUndefined();
-    expect(ratingRadio(0).checked).toBe(true);
+    expect(rating()).toBe('0');
     expect(shown()).toEqual(byName([P.large, P.tiny, P.small]));
     chip('stash-organized').click();
-    expect(organisedBox().checked).toBe(false);
+    expect(organised()).toBe(false);
     expect(chips()).toEqual([]);
     expect(shown()).toEqual(byName(ALL));
   });
 
   it('an unlinked video never passes, whatever its scene says', async () => {
     await boot({ data: snProjection({ unlinked: [P.large] }) });
-    choose(ratingRadio(5));
+    chooseRating(5);
     expect(shown()).toEqual([]);
   });
 
   it('a swapped file (its size differs from the link) shows none of the old scene\'s rating', async () => {
     const videos = snVideos().map((v) => (v.path === P.large ? { ...v, size: v.size + 1 } : v));
     await boot({ videos });
-    choose(ratingRadio(5));
+    chooseRating(5);
     expect(shown()).toEqual([]);
   });
 
   it('not remembered: nothing is written, a new library starts without it', async () => {
     await boot();
     const writes = window.funsync.setSetting.mock.calls.length;
-    choose(ratingRadio(4));
-    choose(organisedBox());
+    chooseRating(4);
+    chooseOrganised();
     expect(window.funsync.setSetting.mock.calls.length).toBe(writes);
     expect(JSON.stringify(ds._cache.settings)).not.toMatch(/minStars|stash-rating|stash-organized/);
     container.remove();
@@ -296,43 +303,43 @@ describe('Filters: "Rated N stars or more" and "Organised in Stash"', () => {
     await lib.show(container);
     await settle();
     expect(chips()).toEqual([]);
-    expect(ratingRadio(0).checked).toBe(true);
-    expect(organisedBox().checked).toBe(false);
+    expect(rating()).toBe('0');
+    expect(organised()).toBe(false);
   });
 
   it('Clear filters clears it too', async () => {
     await boot();
-    choose(ratingRadio(5));
+    chooseRating(5);
     lib._clearAllFilters();
     expect(chips()).toEqual([]);
-    expect(ratingRadio(0).checked).toBe(true);
+    expect(rating()).toBe('0');
     expect(shown()).toEqual(byName(ALL));
   });
 
   it('turning Stash off drops the filter (and its chips) at once; on again does not bring it back', async () => {
     await boot();
-    choose(ratingRadio(5));
-    choose(organisedBox());
+    chooseRating(5);
+    chooseOrganised();
     expect(shown()).toEqual([P.large]);
     ds.set('stash.enabled', false);
     await flush();
-    expect(stashSection().hidden).toBe(true);
+    expect(stashHidden()).toBe(true);
     expect(chips()).toEqual([]);
     expect(badge().hidden).toBe(true);
     expect(shown()).toEqual(byName(ALL));
     ds.set('stash.enabled', true);
     await flush();
-    expect(stashSection().hidden).toBe(false);
-    expect(ratingRadio(0).checked).toBe(true);
-    expect(organisedBox().checked).toBe(false);
+    expect(stashHidden()).toBe(false);
+    expect(rating()).toBe('0');
+    expect(organised()).toBe(false);
     expect(shown()).toEqual(byName(ALL));
   });
 
   it('sorting and filtering ask Stash nothing (the data FunSync already synced)', async () => {
     await boot();
     pickSort('stashLastPlayed');
-    choose(ratingRadio(2));
-    choose(organisedBox());
+    chooseRating(2);
+    chooseOrganised();
     main.data = snProjection({ rev: 2 });
     main.changed({ rev: 2 });
     await settle();
@@ -342,7 +349,7 @@ describe('Filters: "Rated N stars or more" and "Organised in Stash"', () => {
 });
 
 describe('the Tags filter: "includes N sub-tags" (sn-tags\' opt-in, shown by the library)', () => {
-  it('a row with sub-tags shows the note as text; a row without shows none', async () => {
+  it('a suggestion with sub-tags shows the note as text; one without shows none', async () => {
     await boot();
     const idx = lib._tagIndexMemo();
     const realGet = idx.get.bind(idx);
@@ -356,12 +363,17 @@ describe('the Tags filter: "includes N sub-tags" (sn-tags\' opt-in, shown by the
       return { ...r, counts };
     };
     container.querySelector('#library-filters-btn').click();
-    const row = (key) => filtersPop().querySelector(`input[data-filter-key="tag:${key}"]`).closest('label');
-    const note = row(parent.key).querySelector('.library__tag-option-subtags');
+    // The tag box's suggestions (the Filters since the v0.12.0 design review):
+    // "group · count", then the note.
+    const box = lib._tagIncludeBox;
+    box.input.value = 'synthetic';
+    box.input.dispatchEvent(new Event('input'));
+    for (let i = 0; i < 10; i++) await Promise.resolve();
+    const hint = (key) => box.el.querySelector(`.es-taginput__opt[data-value="${key}"] .es-taginput__opt-hint`).textContent;
     expect(typeof tagFilter.subTagNoteText).toBe('function');
     const want = tagFilter.subTagNoteText(parent, t);
     expect(want).toBeTruthy();
-    expect(note?.textContent).toBe(want);
-    expect(row(plain.key).querySelector('.library__tag-option-subtags')).toBeNull();
+    expect(hint(parent.key)).toBe(`Content · 2 · ${want}`);
+    expect(hint(plain.key)).toBe('Content · 1');
   });
 });

@@ -310,6 +310,14 @@ export function sortVideos(videos, sortBy, order = 'asc') {
       // 0 (sort to the oldest end).
       sorted.sort((a, b) => dir * ((a.dateAdded || 0) - (b.dateAdded || 0)));
       break;
+    case 'filePath': {
+      // The whole path, folders first, numbers in order (Xai, 2026-12-04);
+      // as the desktop's (renderer/js/library-search.js). `path` comes from
+      // /api/remote/videos.
+      const keys = new Map(sorted.map((v) => [v, String(v?.path ?? '').replace(/\\/g, '/')]));
+      sorted.sort((a, b) => dir * naturalSortCollator.compare(keys.get(a), keys.get(b)) || compareVideoNames(a, b));
+      break;
+    }
     default:
       break;
   }

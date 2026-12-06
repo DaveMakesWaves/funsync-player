@@ -562,6 +562,16 @@ html.backend-banner-shown body > .modal-overlay > .modal-panel {
   min-height: 36px;
 }
 
+/* Every dialog button gets the app's ring, as the rest of the app does. It
+   had none, so the browser's default yellow ring showed (the v0.12.0 design
+   review, on "+ New playlist"). Modern swaps it for its neutral ring
+   (modern-polish.css, .modal-panel button). */
+.modal-btn:focus-visible,
+.modal-close-btn:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
 @media (max-width: 900px) {
   .pattern-summary__graph,
   .pattern-summary .pattern-summary__note {
@@ -1310,6 +1320,12 @@ html.backend-banner-shown body > .modal-overlay > .modal-panel {
   transition: background var(--transition-fast);
 }
 
+/* A list row in focus: the app's ring, inside the row (the list clips the
+   outside). It had none: the browser's yellow (v0.12.0 design review). */
+.modal-list-item:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
 .modal-list-item:hover {
   background: var(--control-hover);
 }
@@ -3050,3 +3066,128 @@ html.backend-banner-shown body > .modal-overlay > .modal-panel {
 .export-backup__secrets-hint { color: var(--text-secondary); font-size: 12px; line-height: 1.4; }
 .export-backup__secrets--on { border-color: var(--state-warning); }
 .export-backup__secrets--on .export-backup__secrets-hint { color: var(--state-warning); }
+
+/* ===== Shared dialog parts (2026-12-04, the v0.12.0 design review) =====
+   One look for every dialog that needs them; DESIGN.md §2.12 / §2.13. */
+
+/* A row's ⋮ menu (renderer/js/row-menu.js): the video options chip menu's
+   look, for any dialog. The host row is `position: relative`. */
+.row-menu {
+  position: absolute;
+  top: calc(100% + 4px);
+  right: 0;
+  z-index: 5;
+  min-width: 220px;
+  margin: 0;
+  padding: 4px;
+  list-style: none;
+  background: var(--surface-card);
+  border: 1px solid var(--border-strong);
+  border-radius: 8px;
+  box-shadow: var(--shadow-modal);
+}
+.row-menu__item {
+  display: block;
+  width: 100%;
+  min-height: 36px;
+  padding: 0 12px;
+  text-align: left;
+  background: none;
+  border: none;
+  border-radius: 6px;
+  color: var(--text-primary);
+  font: inherit;
+  cursor: pointer;
+}
+.row-menu__item:hover,
+.row-menu__item:focus {
+  background: var(--surface-overlay-strong);
+}
+.row-menu__item:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+/* Opened upward: no room under its row in what shows it (row-menu.js placeMenu). */
+.row-menu--up {
+  top: auto;
+  bottom: calc(100% + 4px);
+}
+/* A destructive item (the library card menu's --danger, §2.3). */
+.row-menu__item--danger {
+  color: var(--state-error);
+}
+
+/* The ⋮ that opens a row's menu: 36 px (the desktop floor), as the library
+   cards' kebab. */
+.row-menu-btn {
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 36px;
+  height: 36px;
+  padding: 0;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 18px;
+  line-height: 1;
+  cursor: pointer;
+}
+.row-menu-btn:hover,
+.row-menu-btn[aria-expanded="true"] {
+  background: var(--surface-overlay);
+  color: var(--text-primary);
+}
+.row-menu-btn:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+
+/* Tabs in a dialog: the canonical strip, DESIGN.md §2.12 (the Devices
+   dialog's look), for any dialog with a few sections. */
+.dialog-tabs {
+  display: flex;
+  gap: 2px;
+  border-bottom: 1px solid var(--border-subtle);
+  margin-bottom: 12px;
+}
+.dialog-tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 36px;
+  padding: 8px 16px;
+  background: none;
+  border: none;
+  border-bottom: 2px solid transparent;
+  margin-bottom: -1px;
+  color: var(--text-secondary);
+  font: inherit;
+  font-size: 13px;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.dialog-tab:hover {
+  color: var(--text-primary);
+}
+.dialog-tab[aria-selected="true"] {
+  color: var(--accent);
+  border-bottom-color: var(--accent);
+}
+.dialog-tab:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+/* The count beside a tab's name (as the Settings rail's). */
+.dialog-tab__count {
+  min-width: 18px;
+  padding: 0 6px;
+  border-radius: 9px;
+  background: var(--surface-overlay);
+  color: var(--text-secondary);
+  font-size: 11px;
+  line-height: 18px;
+  text-align: center;
+}

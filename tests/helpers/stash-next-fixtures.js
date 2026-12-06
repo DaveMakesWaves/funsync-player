@@ -24,7 +24,6 @@ export const NEXT_STRINGS = Object.freeze({
   'library.sortStashRatingAsc': 'Stash Rating Low-High',
   'library.sortStashLastPlayedDesc': 'Recently Played in Stash',
   'library.sortStashLastPlayedAsc': 'Played Longest Ago in Stash',
-  'library.filterStash': 'Stash',
   'library.filterStashRating': 'Stash rating',
   'library.filterStashRatingAny': 'Any rating',
   'library.filterStashRatingAtLeast': '{count, plural, one {Rated # star or more} other {Rated # stars or more}}',

@@ -52,11 +52,15 @@ const MIN_POS_DELTA = 0.5;
 // Floor for a per-move interval (I-suffix). Keeps a fast keyframe from being
 // told to move in ~0ms (jitter / divide issues) without slowing it materially.
 const MIN_MOVE_MS = 10;
-// Position axes that go back to centre when a video that no longer drives
-// them starts playing (FT-095, kissenpirat #389). Never L0 (the stroke is the
-// clock and the new video's first keyframe places it) and never an intensity
-// channel (V*, A*: stop() already zeroes those where a rest frame is sent).
-const HOME_AXES = new Set(['L1', 'L2', 'R0', 'R1', 'R2']);
+// Position axes that rest in the middle of their limits while a video does
+// not drive them: on its first play they go there from wherever the last
+// video left them (FT-095, kissenpirat #389) or wherever limits set since put
+// it (wireless12xy #510), and a limit change moves them there (restAxis).
+// Never L0 (the stroke is the clock and the new video's first keyframe places
+// it) and never an intensity channel (V0, V1, A1, A2: stop() already zeroes
+// those where a rest frame is sent). A0, the valve, is a position, as in Go
+// home and the rest frame (2026-11-20, Dave: treat A0 as a position).
+const HOME_AXES = new Set(['L1', 'L2', 'R0', 'R1', 'R2', 'A0']);
 // How long that move takes. Slow on purpose: a bare or fast frame slams an
 // OSR2+/SR6 across its travel (the 2026-08-01 "violent jump on pause" fix).
 const HOME_MOVE_MS = 1000;
@@ -107,6 +111,11 @@ export class TCodeSync {
     this._axisRanges = new Map();    // tcode → { min, max }  (remap)
     this._axisCutoff = new Map();    // tcode → { min, max }  (hard clamp, after remap)
     this._axisInverted = new Map();  // tcode → boolean
+    // A stop's rest frame (UDP / WebSocket) puts each position axis in the
+    // middle of THESE limits (wireless12xy #510). The app's video engine is
+    // made first and keeps it; the script player's engines share its
+    // settings (adoptAxisSettings), so they would give the same answer.
+    tcodeManager?.claimRestSource?.((axis) => this.restPosition(axis));
 
     // Range Extender state. When enabled, narrow scripts get stretched
     // to 0-100 before invert/range. Natural range cached per source so
@@ -388,6 +397,71 @@ export class TCodeSync {
 
   isAxisInverted(tcode) {
     return !!this._axisInverted.get(tcode);
+  }
+
+  /**
+   * Use another engine's per-axis switches, limits, invert and cutoff, live:
+   * the same maps, so a change made in Devices reaches both. The script
+   * player's engine takes the video engine's (app.js _configureTCodeSync);
+   * it used to get none of them, so a script played without a video ignored
+   * every T-Code axis limit.
+   *
+   * @param {TCodeSync} source
+   */
+  adoptAxisSettings(source) {
+    if (!source || source === this) return;
+    this._axisEnabled = source._axisEnabled;
+    this._axisRanges = source._axisRanges;
+    this._axisCutoff = source._axisCutoff;
+    this._axisInverted = source._axisInverted;
+  }
+
+  /**
+   * Where a position axis rests: the middle of the travel its limits allow,
+   * through invert, range and cutoff like a scripted 50, so it never leaves
+   * them. Go home, a new video's first play, a limit change (restAxis) and a
+   * stop's rest frame (TCodeManager.claimRestSource) all put axes here.
+   *
+   * @param {string} axis
+   * @returns {number|null} 0-100, or null for a switched-off axis or an
+   *   intensity channel (not placed: a stop turns intensities off)
+   */
+  restPosition(axis) {
+    if (!axis || isIntensityAxis(axis) || !this.isAxisEnabled(axis)) return null;
+    let value = applyInvert(50, this.isAxisInverted(axis));
+    const range = this.getAxisRange(axis);
+    value = range.min + (value / 100) * (range.max - range.min);
+    return applyCutoff(value, this._axisCutoff.get(axis));
+  }
+
+  /** Whether the loaded video drives `axis`: its own script, or generated motion. */
+  _drives(axis) {
+    return this._axisActions.has(axis) || this._axisMotion.has(axis);
+  }
+
+  /**
+   * Whether `restAxis` would move this axis: a position axis other than the
+   * stroke, switched on, that neither a script nor generated motion drives,
+   * on a connected device. The Devices panel asks before it queues the move
+   * behind a dragged slider's last jog.
+   */
+  canRestAxis(tcode) {
+    return !!this.tcode?.connected && HOME_AXES.has(tcode) && !this._drives(tcode)
+      && this.restPosition(tcode) !== null;
+  }
+
+  /**
+   * The user changed an axis's limits (wireless12xy #510): if nothing drives
+   * it, it eases to the middle of the new ones over HOME_MOVE_MS, playing or
+   * not, so the limits set where it sits (an SR6's angle for a stroke-only
+   * script). A driven axis is left alone: its next keyframe uses them.
+   *
+   * @returns {boolean} whether it was sent
+   */
+  restAxis(tcode) {
+    if (!this.canRestAxis(tcode)) return false;
+    this.tcode.sendAxes({ [tcode]: this.restPosition(tcode) }, undefined, { [tcode]: HOME_MOVE_MS });
+    return true;
   }
 
   setInterpolationMode(mode) {
@@ -981,14 +1055,16 @@ export class TCodeSync {
   }
 
   /**
-   * The new video's first play (FT-095, #389): each position axis the last
-   * video moved that this one has no script or generated motion for, and is
-   * enabled, eases back to centre over HOME_MOVE_MS. Never a bare frame,
-   * never L0 or an axis no video moved, never while paused (this runs only
-   * from a play), never mid-video (once per start). "Centre" goes through
-   * the axis's own stack, as a scripted 50 would: the middle of the travel
-   * its range allows, inside its cutoff. Stop is unchanged: UDP / WebSocket
-   * stop() already centres every axis, serial DSTOP holds in place.
+   * The new video's first play (FT-095, #389; wireless12xy #510): each
+   * enabled position axis this one has no script or generated motion for
+   * eases to where it rests (restPosition, the middle of its limits) over
+   * HOME_MOVE_MS, if the last video moved it or it is not there already.
+   * An axis nothing has moved since connecting is taken to be in the middle
+   * of its travel, where T-Code firmware starts it, so with its limits left
+   * at 0-100 nothing is sent for it. Never a bare frame, never L0, never
+   * while paused (this runs only from a play), never mid-video (once per
+   * start). Stop: UDP / WebSocket stop() rests every axis the same way
+   * (TCodeManager.claimRestSource), serial DSTOP holds in place.
    */
   _homeUnusedAxes() {
     if (!this._homeArmed) return;
@@ -997,22 +1073,26 @@ export class TCodeSync {
     this._homeArmed = false;
     // No link: keep them for the next start (a reconnect stops and starts).
     if (!this.tcode?.connected) return;
-    const candidates = [...this._homeCandidates];
+    const candidates = new Set(this._homeCandidates);
     this._homeCandidates.clear();
+    for (const axis of HOME_AXES) {
+      if (candidates.has(axis)) continue;
+      const rest = this.restPosition(axis);
+      if (rest === null) continue;
+      const at = this.tcode.estimatePosition?.(axis) ?? 50;
+      if (Math.abs(rest - at) >= MIN_POS_DELTA) candidates.add(axis);
+    }
     const values = {};
     const intervals = {};
     for (const axis of candidates) {
-      if (!this.isAxisEnabled(axis)) continue;
-      if (this._axisActions.has(axis) || this._axisMotion.has(axis)) continue;
-      let value = applyInvert(50, this.isAxisInverted(axis));
-      const range = this.getAxisRange(axis);
-      value = range.min + (value / 100) * (range.max - range.min);
-      value = applyCutoff(value, this._axisCutoff.get(axis));
+      if (this._drives(axis)) continue;
+      const value = this.restPosition(axis);
+      if (value === null) continue;
       values[axis] = value;
       intervals[axis] = HOME_MOVE_MS;
     }
     if (Object.keys(values).length === 0) return;
-    console.log(`[TCodeSync] Homing axes this video does not drive: ${Object.keys(values).join(' ')}`);
+    console.log(`[TCodeSync] Resting axes this video does not drive in the middle of their limits: ${Object.keys(values).join(' ')}`);
     this.tcode.sendAxes(values, undefined, intervals);
   }
 
@@ -1046,11 +1126,7 @@ export class TCodeSync {
         intensities.push(axis);
         continue;
       }
-      let value = applyInvert(50, this.isAxisInverted(axis));
-      const range = this.getAxisRange(axis);
-      value = range.min + (value / 100) * (range.max - range.min);
-      value = applyCutoff(value, this._axisCutoff.get(axis));
-      values[axis] = value;
+      values[axis] = this.restPosition(axis);
       intervals[axis] = moveMs;
       positions.push(axis);
     }

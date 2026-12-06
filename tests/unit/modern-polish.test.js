@@ -122,3 +122,30 @@ describe('polish, not decoration', () => {
     expect(CSS).toMatch(/:root\[data-style="modern"\] body \{\s+font-variant-numeric: tabular-nums;/);
   });
 });
+
+// The v0.12.0 design review: a dialog button showed the browser's yellow ring
+// in Classic (no rule of its own), and the tag dialogs' boxes a red ring in
+// Modern (left out of the neutral-ring list).
+describe('focus rings in the dialogs', () => {
+  it('Classic: every dialog button has the app\'s own ring', () => {
+    const modal = fs.readFileSync('renderer/styles/modal.css', 'utf8');
+    expect(modal).toMatch(/\.modal-btn:focus-visible,\s*\.modal-close-btn:focus-visible\s*\{\s*outline:\s*2px solid var\(--accent\)/);
+  });
+
+  it('Modern: the tag manager\'s and the bulk dialog\'s boxes get the neutral ring', () => {
+    const sels = selectors(CSS);
+    expect(sels).toContain(':root[data-style="modern"] .tag-manager__find:focus-visible');
+    expect(sels).toContain(':root[data-style="modern"] .bulk-tags__input:focus-visible');
+    expect(sels).toContain(':root[data-style="modern"] .modal-panel button:focus-visible');
+    expect(sels).toContain(':root[data-style="modern"] .modal-list-item:focus-visible');
+    const modal = fs.readFileSync('renderer/styles/modal.css', 'utf8');
+    expect(modal).toMatch(/\.modal-list-item:focus-visible\s*\{\s*outline:\s*2px solid var\(--accent\)/);
+  });
+});
+
+describe('the Filters panel (v0.12.0 design review)', () => {
+  it('a disabled choice never keeps the "selected" tint', () => {
+    const lib = fs.readFileSync('renderer/styles/library.css', 'utf8');
+    expect(lib).toMatch(/\.library__picker-item:has\(input:checked:disabled\)\s*\{\s*background:\s*transparent;/);
+  });
+});
