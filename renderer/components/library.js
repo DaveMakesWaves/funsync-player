@@ -1258,10 +1258,14 @@ export class Library {
     // stronger than the periodic probe, because it just tried and failed.
     // It must feed the same guard.
     this._failedScanPaths = new Set(failedPaths);
+    // Not awaited: from `this._videos = videos` above to the association pass
+    // below must run in one step. An await here let a render (a search, a
+    // sort) draw the new list before its manual associations were applied.
     if (failedPaths.length > 0) {
-      const { showToast } = await import('../js/toast.js');
       const names = failedPaths.map(p => p.split(/[\\/]/).pop());
-      showToast(t('library.sourceUnavailable', { names: names.join(', ') }), 'warn', 5000);
+      import('../js/toast.js').then(({ showToast }) => {
+        showToast(t('library.sourceUnavailable', { names: names.join(', ') }), 'warn', 5000);
+      });
     }
 
     // Subfolders the scan could not open (a permission-denied folder, a
