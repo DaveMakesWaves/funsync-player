@@ -117,7 +117,8 @@ describe('removing, pairing, and the guards from the audit (2026-11-23)', () => 
     expect(src).toMatch(/const files = \(this\._videos \|\| \[\]\)\.filter\(\(v\) => !v\._stream\);\s+if \(!files\.length\) return null;/);
     const app = fs.readFileSync('renderer/js/app.js', 'utf8');
     expect(app).toMatch(/getVideos: \(\) => \(this\.library\?\._videos \|\| \[\]\)\.filter\(\(v\) => !v\._stream\),/);
-    expect(app).toMatch(/getStashVideos: \(\) => \(this\.library\?\._videos \|\| \[\]\)\.filter\(\(v\) => !v\._stream\),/);
+    // Async since 2026-12-01: it waits for the scan's sizes and dates first.
+    expect(app).toMatch(/getStashVideos: async \(\) => \{\s+await this\.library\?\.whenStatsReady\?\.\(\);\s+return \(this\.library\?\._videos \|\| \[\]\)\.filter\(\(v\) => !v\._stream\);/);
     // A stream key by a path-only route plays as a stream, never file://.
     expect(app).toMatch(/if \(file\?\._isPathBased && !file\._remote && String\(file\.path \?\? ''\)\.startsWith\('stream:'\)\) \{/);
   });

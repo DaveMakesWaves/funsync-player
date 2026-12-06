@@ -142,7 +142,17 @@ contextBridge.exposeInMainWorld('funsync', {
 
   // Library
   selectDirectory: () => ipcRenderer.invoke('select-directory'),
-  scanDirectory: (dirPath, sourceMap) => ipcRenderer.invoke('scan-directory', dirPath, sourceMap),
+  scanDirectory: (dirPath, sourceMap, opts) => ipcRenderer.invoke('scan-directory', dirPath, sourceMap, opts),
+  // Each path's { dateAdded, size }, in order: the library's scan skips them
+  // and fills them in after showing the list (library-scan.js statVideos).
+  statVideos: (paths) => ipcRenderer.invoke('library:stat-videos', paths),
+  // The last full library scan, painted at launch while the real scan runs
+  // (electron/library-snapshot.js). Display-only on the renderer side.
+  librarySnapshot: {
+    read: (key) => ipcRenderer.invoke('library-snapshot:read', key),
+    write: (payload) => ipcRenderer.invoke('library-snapshot:write', payload),
+    clear: () => ipcRenderer.invoke('library-snapshot:clear'),
+  },
   // `{ multiple: true }`: several files, answered as a list (N-04).
   // `{ defaultPath }`: open at that script's folder, or its nearest existing
   // parent (Locate, 2026-11-18; main validates it).

@@ -648,7 +648,11 @@ class App {
       // Settings > Sources > Stash (S1): Sync now sends the library's videos;
       // a Need-a-check row's Choose… opens that video's dialog at File, on
       // its Stash choice (Settings has closed itself first).
-      getStashVideos: () => (this.library?._videos || []).filter((v) => !v._stream),
+      // After the scan's sizes and dates are in (library.whenStatsReady).
+      getStashVideos: async () => {
+        await this.library?.whenStatsReady?.();
+        return (this.library?._videos || []).filter((v) => !v._stream);
+      },
       onOpenStashCheck: (videoPath) => {
         const video = this.library?.getVideoByPath?.(videoPath);
         if (video) this.library._openVideoOptions(video, { section: 'file', focusKey: 'stash:choice' });
@@ -5688,12 +5692,19 @@ class App {
       if (!REMOTE_TAG_SETTING_PATHS.includes(path)) this._scheduleRemoteTags();
       this._applyStashMarkers();
     });
-    // The first scan's list (the library replaces `_videos` per scan).
-    eventBus.on('library:filtered', () => {
-      const videos = (this.library?._videos || []).filter((v) => !v._stream);
+    // The first scan's list (the library replaces `_videos` per scan). Not
+    // a painted snapshot (last session's list, display-only), and not before
+    // the scan's sizes and dates are in (they come after the list, and the
+    // sync matches by them): 'library:stats' fires when they land.
+    const syncOnStart = () => {
+      const lib = this.library;
+      if (lib?._videosFromSnapshot || lib?._statsFill) return;
+      const videos = (lib?._videos || []).filter((v) => !v._stream);
       if (videos.length === 0) return;
       stashSyncOnStart(videos);
-    });
+    };
+    eventBus.on('library:filtered', syncOnStart);
+    eventBus.on('library:stats', syncOnStart);
   }
 
   /**

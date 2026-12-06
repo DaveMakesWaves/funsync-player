@@ -1,3 +1,11 @@
+// libuv's thread pool runs every async fs call (readdir, stat, open). Its
+// default of 4 threads capped the library walk at 4 folder listings in
+// flight, which on a NAS / SMB share is the difference between seconds and
+// minutes (library-scan.js WALK_CONCURRENCY). The pool is created on first
+// use, so this must be set before any async fs work; a value already in the
+// environment wins.
+if (!process.env.UV_THREADPOOL_SIZE) process.env.UV_THREADPOOL_SIZE = '16';
+
 const { app, BrowserWindow, ipcMain, dialog, Menu, globalShortcut, shell, webContents } = require('electron');
 const path = require('path');
 const fs = require('fs');
@@ -68,7 +76,7 @@ const audiencePopout = require('./audience-popout-window');
 const playerPopout = require('./player-popout-window');
 const { askRendererToStop, holdCloseForStop, QUIT_STOP_TIMEOUT_MS } = require('./relaunch-stop');
 const { createUnsavedEditsGuard, bringToFront, resetUnlessQuitStarts } = require('./unsaved-edits-guard');
-const { scanLibrary, rootListable } = require('./library-scan');
+const { scanLibrary, statVideos, rootListable } = require('./library-scan');
 const { createStashService, STASH_IPC_CHANNELS } = require('./stash-ipc');
 const { createStashSecret } = require('./stash-secret');
 const { createStashLibraryFile } = require('./stash-library-file');
@@ -1849,7 +1857,7 @@ ipcMain.handle('select-directory', async () => {
   return result.filePaths[0];
 });
 
-ipcMain.handle('scan-directory', async (_event, dirPathOrPaths, sourceMap) => {
+ipcMain.handle('scan-directory', async (_event, dirPathOrPaths, sourceMap, opts) => {
   // The walk and every pairing pass live in library-scan.js, where tests can
   // run them against real folders. Only the backend registration stays here.
   // Settings > Library "One-video folders" (FT-102) is read here, not passed
@@ -1865,11 +1873,39 @@ ipcMain.handle('scan-directory', async (_event, dirPathOrPaths, sourceMap) => {
   // associations applied and a retry while the backend boots
   // (library.js `_registerWithBackend`), and the backend has its thumb-cache
   // folder from `--user-data-dir` at startup (main.py).
+  // `{ withStats: false }`: the library's own full scan, which fills each
+  // video's size and date afterwards ('library:stat-videos') so the list does
+  // not wait a minute for a network share's stats. Every other caller gets
+  // them in the scan, as before.
   return scanLibrary(dirPathOrPaths, sourceMap, {
     log,
     folderScriptsAsVariants: store.getSetting('library.folderScriptsAsVariants') === true,
+    withStats: opts?.withStats !== false,
   });
 });
+
+// Each path's { dateAdded, size }, in order (library-scan.js statVideos).
+ipcMain.handle('library:stat-videos', async (_event, paths) => {
+  const t0 = Date.now();
+  const stats = await statVideos(Array.isArray(paths) ? paths : []);
+  log.info(`[Library] Sizes and dates for ${stats.length} videos in ${Date.now() - t0}ms`);
+  return stats;
+});
+
+// The library's last scan, for an instant paint at launch (library-snapshot.js).
+// Created on first use so it reads userData after the portable-mode override.
+let librarySnapshot = null;
+const getLibrarySnapshot = () => {
+  if (!librarySnapshot) {
+    const { createLibrarySnapshotStore } = require('./library-snapshot');
+    librarySnapshot = createLibrarySnapshotStore({ dir: app.getPath('userData'), log });
+  }
+  return librarySnapshot;
+};
+// The body comes back as a string: the renderer parses it, never this thread.
+ipcMain.handle('library-snapshot:read', (_event, key) => getLibrarySnapshot().readRaw(key));
+ipcMain.handle('library-snapshot:write', (_event, payload) => getLibrarySnapshot().write(payload));
+ipcMain.handle('library-snapshot:clear', () => getLibrarySnapshot().clear());
 
 // `{ multiple: true }` (N-04, the variation pickers' Browse...): several
 // files, answered as a list. Every other caller asks for one file and gets
