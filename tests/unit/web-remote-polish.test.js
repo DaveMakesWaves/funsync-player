@@ -29,7 +29,7 @@ describe('the phone remote polish', () => {
   it('one <link>, right after style.css, saying how to revert; the header says so too', () => {
     const links = [...HTML.matchAll(/<link rel="stylesheet" href="([^"]+)">/g)].map((m) => m[1]);
     // holiday.css (2026-12-03, the desktop's Holiday style) comes after it.
-    expect(links).toEqual(['./style.css', './polish.css', './holiday.css']);
+    expect(links).toEqual(['./style.css', './polish.css', './holiday.css', './landscape.css']);
     expect(HTML).toMatch(/polish\.css"><!-- 2026-11-23 polish; delete this line to revert -->/);
     expect(CSS).toMatch(/REVERT: delete the one line/);
   });
