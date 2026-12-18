@@ -94,6 +94,12 @@ export const SWITCH_VARIANT = 'switch-variant'; // { type, label }
 // the two windows stay in step and the choice survives a restart.
 //   { type, key: 'timeline'|'heatmap', on: boolean }
 export const SET_INLINE_VIZ = 'set-inline-viz';
+// The audio tile's visualiser style (right-click on the tile, Dave 2026-12-15), both ways: the pop-out tells main
+// what was picked there (main owns the settings store and saves `player.audioVisualiser`), and main tells the
+// pop-out what was picked in the main window, so both tiles stay in step. INITIAL_STATE carries it as
+// `audioVisualiser`.
+//   { type, style: 'strip'|'spectrum'|'wave'|'spiral' }
+export const SET_AUDIO_VIZ_STYLE = 'set-audio-viz-style';
 // Queue navigation from the player window's prev/next controls.
 export const LOAD_NEXT     = 'load-next';      // { type }
 export const LOAD_PREV     = 'load-prev';      // { type }
@@ -140,5 +146,5 @@ export const ALL_MESSAGE_TYPES = Object.freeze([
   CAPTURE_FRAME, HEATMAP, CHAPTERS, VARIANTS, QUEUE_STATE, UP_NEXT, THEME, LOCALE,
   READY, TIME_TICK, VIDEO_EVENT, VIDEO_META, REQUEST_EXPAND, SWITCH_VARIANT,
   LOAD_NEXT, LOAD_PREV, UP_NEXT_ACTION, FRAME_CAPTURED, SET_INLINE_VIZ, INLINE_VIZ_STATE,
-  ORGASM_HOLD, EDGE_HOLD, EDGE_NOTICE, SUBTITLE, STOP_ALL,
+  ORGASM_HOLD, EDGE_HOLD, EDGE_NOTICE, SUBTITLE, STOP_ALL, SET_AUDIO_VIZ_STYLE,
 ]);

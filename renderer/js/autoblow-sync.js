@@ -13,7 +13,7 @@ export class AutoblowSync {
    * @param {object} opts
    * @param {import('./video-player.js').VideoPlayer} opts.videoPlayer
    * @param {import('./autoblow-manager.js').AutoblowManager} opts.autoblowManager
-   * @param {() => Array<{feature: string, content: string, once?: boolean, cutoff?: object|null}>} [opts.parkedPatterns]
+   * @param {() => Array<{feature: string, content: string, once?: boolean, cutoff?: object|null, range?: object|null}>} [opts.parkedPatterns]
    *   X's and Z's patterns to park after the video in its upload (autoblow-park.js); none without it
    */
   constructor({ videoPlayer, autoblowManager, parkedPatterns = null }) {
@@ -324,9 +324,9 @@ export class AutoblowSync {
     return slot && slot.key === key ? slot : null;
   }
 
-  /** parkedSlot for a pattern as the press has it (its content, loop or ending, the limit). */
-  parkedSlotFor(feature, content, { once = false, cutoff = null } = {}) {
-    return this.parkedSlot(feature, parkedKey(content, { once, cutoff }));
+  /** parkedSlot for a pattern as the press has it (its content, loop or ending, the limit, the range). */
+  parkedSlotFor(feature, content, { once = false, cutoff = null, range = null } = {}) {
+    return this.parkedSlot(feature, parkedKey(content, { once, cutoff, range }));
   }
 
   /** Whether something is parked for X ('orgasm') or Z ('edge') in the script on the device. */

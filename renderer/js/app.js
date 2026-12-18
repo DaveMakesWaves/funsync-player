@@ -61,13 +61,14 @@ import { maybeShowHevcGuidance } from './hevc-detect.js';
 import { describeVideoCodec, hasRealVideoStream, isAudioPath, playedSeconds, NO_FRAMES_GRACE_SEC } from './video-load-check.js';
 import { initTheme } from './theme-manager.js';
 import { matchButtplugRoute } from './custom-routing-match.js';
-import { extendRawScriptContent, clampRawScriptContent, invertRawScriptContent } from './device-transform-stack.js';
+import { extendRawScriptContent, clampRawScriptContent, invertRawScriptContent, limitRawScriptContent } from './device-transform-stack.js';
 import { fillRawScriptContent } from './filler-engine.js';
 import { createCategoryMark } from './category-icon.js';
 import { resolveFillerOptions } from './filler-presets.js';
 import { FillerTestPlayer } from './filler-test-player.js';
 import { normalizeAssociation, buildAssociationEntry, resolveActiveConfig } from './association-shape.js';
 import { pathToFileURL, canonicalPath, isSubpath } from './path-utils.js';
+import { EstimAudio, estimCandidates } from './estim-audio.js';
 import { askSourceOverlap } from './source-overlap-ask.js';
 import { Library, thumbRequestOpts, customThumbImagePath } from '../components/library.js';
 import { QueuePanel } from '../components/queue-panel.js';
@@ -77,6 +78,7 @@ import { rankFunscriptMatches } from './fuzzy-match.js';
 import { cleanSearchName, titleMatchesQuery } from './search-name-clean.js';
 import { DeviceGate, installDeviceGate } from './device-gate.js';
 import { ScriptPlayer, isPlayableFunscript } from './script-player.js';
+import { scriptLengthMs, silentTrackSeconds, silentWavParts } from './silent-track.js';
 import { looseScripts } from './loose-scripts.js';
 import { ScriptPlayerBar } from '../components/script-player-bar.js';
 import { showLooseScriptsDialog } from '../components/loose-scripts-dialog.js';
@@ -150,9 +152,12 @@ import {
   endThreshold,
   RESUME_WRITE_INTERVAL_MS,
   RESUME_MIN_DELTA_SECONDS,
+  playCountThreshold,
 } from './resume-position.js';
 // The funscript metadata harvest and the phone's tag slice (P1 tags, Round 3).
 import { scriptMetaMap, onScriptMetaChanged, refreshScriptMeta, getScriptMeta } from './script-meta-store.js';
+import { afterBackendReady } from './after-backend-ready.js';
+import { fetchFfmpegTools, missingTools, buildFfmpegWarning } from './ffmpeg-tools-check.js';
 import { buildRemoteTagSlice, remoteTagSliceFromIndex, REMOTE_TAG_SETTING_PATHS } from './remote-tag-slice.js';
 // Stash S1: the renderer's copy of main's Stash data, and the seek bar's
 // Stash markers.
@@ -162,7 +167,8 @@ import {
 import { stashMarkersForVideo, chapterStarts } from './stash-markers.js';
 import { wireMenuKeys, moveMenuFocus, focusMenuFromKeyboard } from './menu-keys.js';
 import { canConvert, convertedCopy, offerConversion, runConversion } from './convert-to-play.js';
-import { setPlayerAudioTile } from './player-audio-tile.js';
+import { setPlayerAudioTile, setPlayerAudioVisualiserStyle } from './player-audio-tile.js';
+import { VISUALISER_STYLES } from './audio-visualiser.js';
 import { gateEngineStart, setEdgeCarryNotice, edgeCarriesAcrossVideos, edgeCarryNoticeKey, carriesAcrossVideos, orgasmCarryNoticeKey } from './edge-hold-carry.js';
 import { StartupConnections, deviceList } from './startup-connections.js';
 
@@ -374,6 +380,8 @@ class App {
     // current state via getBackendHealth. See SCOPE-design-polish-queue
     // / `electron/python-bridge.js` for the failure-mode rationale.
     this._initBackendBanner();
+    // "ffmpeg is missing" (forum #479): asked once the backend listens.
+    this._warnIfFfmpegMissing?.();
     // The View menu's Ctrl+= / Ctrl+- / Ctrl+0 zoom the window and save the
     // step in MAIN; keep the cached setting (and an open Settings panel) in
     // step without writing it back (V79).
@@ -561,6 +569,26 @@ class App {
       // still holds entries for files that are now in the Recycle Bin, and a
       // stale entry in a delete UI invites a second delete of a file that is
       // already gone.
+      // Likely pairs (pallokala2 #508; Dave 2026-12-10): pair, or rename a
+      // script to its video's name (main: rename-script-to-match).
+      onFindLikelyPairs: async () => {
+        const { LikelyPairsModal } = await import('../components/likely-pairs-modal.js');
+        const lib = this.library;
+        const modal = new LikelyPairsModal({
+          getVideos: () => (lib?._videos || []).filter((v) => !v._stream),
+          getScripts: () => (lib?._unmatchedFunscripts || []).map((s) => ({ path: s.path, name: s.name || String(s.path).split(/[\\/]/).pop() })),
+          readScript: (p) => window.funsync.readFunscript(p),
+          getDurations: () => window.funsync.getDurations?.(),
+          applyPairs: (pairs) => lib?.applyLikelyPairs?.(pairs),
+          undoPairs: (token) => lib?.undoLikelyPairs?.(token),
+          renameScript: (p, name) => window.funsync.renameScriptToMatch(p, name),
+          onChanged: () => {
+            lib?.ensureScanned?.({ forceRescan: true })
+              .catch((err) => console.warn('[LikelyPairs] Rescan failed:', err?.message || err));
+          },
+        });
+        await modal.show();
+      },
       onFindDuplicates: async () => {
         const { DuplicatesModal } = await import('../components/duplicates-modal.js');
         const modal = new DuplicatesModal({
@@ -940,6 +968,8 @@ class App {
     this.videoPlayer.onFrameGridChanged = () => this.scriptEditor?._broadcastSettings?.();
     this.videoPlayer.onControlsVisibilityChanged = (visible) => {
       this._syncCaptionOverlay(visible);
+      // The skip button fades with the UI: a faded button keeps no focus, or Space would skip unseen (as C-01).
+      if (!visible) this._blurFadedGapSkip?.();
     };
     // Fullscreen has no caption strip; re-sync on the way back out so the
     // normal chrome (or the over-video chrome) is restored correctly.
@@ -1129,6 +1159,19 @@ class App {
         console.warn('Autoblow integration unavailable:', err.message);
       }
 
+      // E-stim audio (lr_x3, Discord 2026-12-11): a video's e-stim audio file
+      // on the sound output chosen in Devices > E-stim (estim-audio.js has the
+      // safety rules). Follows the local player; silent until an output is set.
+      try {
+        this.estimAudio = new EstimAudio({ toUrl: pathToFileURL });
+        this.estimAudio.onEvent((e) => this._onEstimEvent(e));
+        this.estimAudio.setPlayer(this.videoPlayer);
+        this.estimAudio.configure(this.settings.get('estim') || {})
+          .catch((err) => console.warn('[Estim] setup failed:', err?.message || err));
+      } catch (err) {
+        console.warn('E-stim audio unavailable:', err?.message || err);
+      }
+
       // While Z is on, no sync engine starts: a start is held for Z's
       // release (lr_x3 #447; edge-hold-carry.js).
       this._installEdgeStartGate();
@@ -1158,8 +1201,12 @@ class App {
         this._wireRemoteBridge();
         this.remoteBridge.onBridgeOpen = () => console.log('[Remote] observer bridge connected');
         this.remoteBridge.onBridgeClose = () => console.log('[Remote] observer bridge closed — will retry');
-        this.remoteBridge.connect();
-        console.log('[Remote] observer bridge: attempting connect to ws://127.0.0.1:' + backendPort + '/api/remote/sync/observe');
+        // Once the backend listens: refused at once before that (Electron 45),
+        // the socket would only come back on its 2 s retry.
+        afterBackendReady(() => {
+          this.remoteBridge?.connect();
+          console.log('[Remote] observer bridge: attempting connect to ws://127.0.0.1:' + backendPort + '/api/remote/sync/observe');
+        });
         // A session shown as live is checked (DESIGN.md §2.16).
         this._remoteLivenessTimer = setInterval(() => { this._checkRemoteLiveness?.(backendPort); }, REMOTE_LIVENESS_MS);
       } catch (err) {
@@ -1230,6 +1277,9 @@ class App {
         onVideoSyncOffsetChange: (ms) => this._setVideoSyncOffset(ms),
         // T-Code tab "Go home" (#384 uhntiss, #389 kissenpirat).
         onTCodeGoHome: () => this._tcodeGoHome(),
+        // E-stim tab (lr_x3, 2026-12-11).
+        estimAudio: this.estimAudio || null,
+        getEstimNow: () => ({ hasVideo: !!this._currentVideoPath, file: this.estimAudio?.file || null }),
       });
 
       // Keep the Audience tab's LED in lockstep with the bridge's
@@ -2889,6 +2939,9 @@ class App {
       // Not this window's video's script: the editor keeps off it (R3-20).
       this._engineHeldByRemote = true;
       if (gen !== this._vrMatchGeneration) return;
+      // Every axis, before the engines start (Xai, 2026-12-05).
+      await this._loadRemoteAxes?.(matched.path, content, () => gen === this._vrMatchGeneration);
+      if (gen !== this._vrMatchGeneration) return;
       // The headset's script drives the devices from here: its video's
       // per-video sync offset (#380), keyed by the LOCAL path it matched,
       // goes on before any device starts. _stopVRSync takes it off.
@@ -2948,6 +3001,8 @@ class App {
         this.autoblowSync.player = vrPlayer;
         this.autoblowSync.start();
       }
+      // E-stim audio plays with the local player only: silent while the headset plays.
+      this.estimAudio?.setPlayer?.(null);
 
       // Load custom routing if active for this video
       const associations = this.settings.get('library.associations') || {};
@@ -3370,6 +3425,9 @@ class App {
       // Not this window's video's script: the editor keeps off it (R3-20).
       this._engineHeldByRemote = true;
       if (phoneGone()) return;
+      // Every axis, as a local open (Xai, 2026-12-05).
+      await this._loadRemoteAxes?.(videoPath, content, () => !phoneGone());
+      if (phoneGone()) return;
       // Built only when a viewer needs it.
       this.audienceBridge?.setScript(audienceToken, {
         content: () => this._audienceScriptContent(content),
@@ -3415,6 +3473,7 @@ class App {
 
       if (!this._remoteProxy) this._remoteProxy = new RemotePlaybackProxy();
       this._remoteProxy.reset();
+      this._watchPhonePlayCount?.(this._remoteProxy);
       const proxyPlayer = this._remoteProxy.asVideoPlayerWrapper();
 
       // Stop any current sync, rebind to the proxy, restart.
@@ -3457,6 +3516,8 @@ class App {
         this.autoblowSync.player = proxyPlayer;
         this.autoblowSync.start();
       }
+      // E-stim audio plays with the local player only: silent while the phone plays.
+      this.estimAudio?.setPlayer?.(null);
 
       this._remoteActive = true;
       this._refreshLoopVideoVisibility?.();
@@ -3569,6 +3630,7 @@ class App {
     if (this.tcodeSync) this.tcodeSync.player = localPlayer;
     if (this.syncEngine) this.syncEngine.player = localPlayer;
     if (this.autoblowSync) this.autoblowSync.player = localPlayer;
+    this.estimAudio?.setPlayer?.(localPlayer);
 
     this._remoteProxy?.reset();
     this._remotePausedDesktop = false;
@@ -3638,6 +3700,63 @@ class App {
    * the files back from it (`_restoreLocalScriptAfterRemote`). Nothing is
    * read or written here.
    */
+  /**
+   * A phone's or headset's video plays every axis, as a local open does (Xai,
+   * 2026-12-05: a FUNSR Pro on serial, HereSphere browsing the FunSync
+   * library: "linear motion works, multi-axis does not"; native playback did
+   * multi-axis fine). Both remote paths loaded only the main script, after
+   * `_clearLocalAxesForRemote` had taken this window's axes off. Here: the
+   * main script's own embedded axes, then the video's multi-axis files (its
+   * active pairing, as `_playFromLibrary` plays them), the files winning on a
+   * channel both have. Custom routing has its own loader. `isCurrent` is
+   * asked after every read; a newer video stops it. The session's end puts
+   * this window's own axes back (`_restoreLocalScriptAfterRemote`).
+   * Resolves to the suffixes loaded.
+   */
+  async _loadRemoteAxes(videoPath, content, isCurrent = () => true) {
+    const loaded = [];
+    if (!this.buttplugSync && !this.tcodeSync) return loaded;
+    const put = (tcode, actions) => {
+      this.buttplugSync?.setAxisActions?.(tcode, actions);
+      this.tcodeSync?.setAxisActions?.(tcode, actions);
+    };
+    // The video's multi-axis files, from its active pairing.
+    let files = {};
+    try {
+      const associations = this.settings.get('library.associations') || {};
+      const resolved = resolveActiveConfig(normalizeAssociation(associations[videoPath]));
+      if (resolved?.kind === 'multi' && resolved.config?.axes && typeof resolved.config.axes === 'object') files = resolved.config.axes;
+    } catch { files = {}; }
+    const fileTcodes = new Set(Object.keys(files).map((s) => getAxisBySuffix(s)?.tcode).filter(Boolean));
+    // The main script's embedded axes (Format E, channels), where no file plays that channel.
+    try {
+      const parsed = JSON.parse(stripBOM(String(content || '')));
+      for (const [suffix, actions] of extractEmbeddedAxes(parsed)) {
+        const tcode = getAxisBySuffix(suffix)?.tcode;
+        if (!tcode || fileTcodes.has(tcode) || !Array.isArray(actions) || actions.length < 2) continue;
+        put(tcode, actions);
+        if (!this._embeddedAxisTcodes) this._embeddedAxisTcodes = new Set();
+        this._embeddedAxisTcodes.add(tcode);
+        loaded.push(suffix);
+      }
+    } catch { /* not JSON here: the main script loaded already, nothing embedded */ }
+    for (const [suffix, axisPath] of Object.entries(files)) {
+      const tcode = getAxisBySuffix(suffix)?.tcode;
+      if (!tcode || !axisPath) continue;
+      let text = null;
+      try { text = await window.funsync.readFunscript(axisPath); } catch { text = null; }
+      if (!isCurrent()) return loaded;
+      if (!text) { console.warn(`[MultiAxis] ${suffix} could not be read for the remote video`); continue; }
+      let actions = null;
+      try { actions = JSON.parse(stripBOM(text))?.actions; } catch { actions = null; }
+      if (!Array.isArray(actions) || actions.length < 2) continue;
+      put(tcode, actions);
+      loaded.push(suffix);
+      console.log(`[MultiAxis] Loaded ${suffix} (${tcode}) for the remote video: ${actions.length} actions`);
+    }
+    return loaded;
+  }
+
   _clearLocalAxesForRemote() {
     if (this.buttplugSync) {
       this.buttplugSync.setVibrationActions?.(null);
@@ -3999,6 +4118,7 @@ class App {
       if (this.tcodeSync) this.tcodeSync.player = localPlayer;
       if (this.syncEngine) this.syncEngine.player = localPlayer;
       if (this.autoblowSync) this.autoblowSync.player = localPlayer;
+      this.estimAudio?.setPlayer?.(localPlayer);
       this._vrPlayerRef = null;
     }
 
@@ -4637,7 +4757,39 @@ class App {
       this._onEdgeHold(!this._edgeActive, { force: true });
     } else if (action === 'stopAll') {
       this.stopEverything({ source: 'hotkey' });
+    } else if (action === 'strokeTop' || action === 'strokeBottom') {
+      this._glideStroke?.(action === 'strokeTop' ? 100 : 0);
     }
+  }
+
+  /**
+   * pallokala2 (forum #508): a hotkey glides the stroke to the top or bottom
+   * over a second, not a snap. A playing video is paused first: its script
+   * would take the stroke straight back. T-Code's L0 and a Buttplug.io stroker
+   * go through their own invert, limits and output limits (as the range
+   * preview does: the top is the top of the travel you allowed); the Handy to
+   * its physical top or bottom. Says what it did. Resolves to how many moved.
+   */
+  async _glideStroke(position) {
+    const GLIDE_MS = 1000;
+    const playing = this._playerWindowActive ? this._playerWinProxy?.paused === false : this.videoPlayer?.video?.paused === false;
+    if (playing) {
+      if (!this._playerWindowPlayback?.('pause')) this.videoPlayer?.video?.pause?.();
+      // The engines stop driving on the pause event.
+      await new Promise((r) => setTimeout(r, 120));
+    }
+    let moved = 0;
+    try { if (this.tcodeSync?.previewAxisPosition?.('L0', position, GLIDE_MS)) moved++; } catch { /* the rest still move */ }
+    for (const d of this.buttplugManager?.connected ? (this.buttplugManager.devices || []) : []) {
+      try { if (d?.canLinear && this.buttplugSync?.previewDevicePosition?.(d.index, position, GLIDE_MS)) moved++; } catch { /* next */ }
+    }
+    if (this.handyManager?.connected) {
+      try { await this.handyManager.hdspMove(position, GLIDE_MS); moved++; } catch (err) { console.warn('[Stroke] Handy glide failed:', err?.message || err); }
+    }
+    const where = position >= 50 ? 'top' : 'bottom';
+    console.log(`[Stroke] Glide to the ${where}: ${moved} device(s)`);
+    showToast(moved > 0 ? t(position >= 50 ? 'toast.strokeGlideTop' : 'toast.strokeGlideBottom') : t('toast.strokeGlideNoDevice'), moved > 0 ? 'info' : 'warn', 2500);
+    return moved;
   }
 
   /**
@@ -5147,6 +5299,29 @@ class App {
    * User can dismiss the banner manually; if the backend stays down,
    * the next state-change event will re-show it.
    */
+  /**
+   * Forum #479: with no ffmpeg / ffprobe every thumbnail and every video's
+   * details fail. Once the backend listens, ask it (GET /api/media/tools) and,
+   * when either is missing, say so in a toast that stays until closed, with a
+   * button that opens the folder the two files belong in. Once per start.
+   */
+  _warnIfFfmpegMissing() {
+    if (this._ffmpegWarned) return;
+    this._ffmpegWarned = true;
+    afterBackendReady(async () => {
+      const tools = await fetchFfmpegTools({ port: this.backendPort });
+      const missing = missingTools(tools);
+      if (missing.length === 0) return;
+      console.warn(`[ffmpeg] Missing: ${missing.join(', ')}; thumbnails, video details and Convert will not work`);
+      const openFolder = window.funsync?.openFfmpegFolder
+        ? () => window.funsync.openFfmpegFolder().then((r) => {
+          if (r && r.success === false) showToast(t('backend.ffmpegMissingOpenFailed', { path: r.path || '' }), 'error', 8000);
+        })
+        : null;
+      showToast(buildFfmpegWarning({ missing, t, openFolder }), 'error', 0);
+    });
+  }
+
   _initBackendBanner() {
     const banner = document.getElementById('backend-banner');
     if (!banner) return;
@@ -5559,7 +5734,8 @@ class App {
         });
       } catch { /* ignore */ }
     };
-    attempt(0);
+    // The first try once the backend listens (after-backend-ready.js).
+    afterBackendReady(() => attempt(0));
   }
 
   /**
@@ -5717,6 +5893,86 @@ class App {
   }
 
   /**
+   * The loaded video's e-stim audio file (lr_x3, 2026-12-11), looked for only
+   * while an e-stim output is set: the video's name with an audio extension
+   * added or swapped in, beside it (ScriptPlayer's names, estimCandidates).
+   * The previous video's file is let go first. A stream (no path) has none.
+   */
+  async _loadEstimForCurrent() {
+    const engine = this.estimAudio;
+    if (!engine) return;
+    const path = this._currentVideoPath;
+    const token = (this._estimLoadToken = (this._estimLoadToken || 0) + 1);
+    engine.load(null);
+    if (!path || !engine.settings.deviceId) { this.connectionPanel?._estimPanel?.update?.(); return; }
+    const candidates = estimCandidates(path);
+    let found = null;
+    try {
+      const res = await window.funsync?.filesExist?.(candidates, 3000);
+      const i = Array.isArray(res) ? res.findIndex((r) => r === true) : -1;
+      found = i >= 0 ? candidates[i] : null;
+    } catch (err) {
+      console.warn('[Estim] could not look for the e-stim audio:', err?.message || err);
+    }
+    if (token !== this._estimLoadToken || this._currentVideoPath !== path) return;
+    engine.load(found);
+    this.connectionPanel?._estimPanel?.update?.();
+    if (!found) return;
+    const file = found.split(/[\\/]/).pop();
+    if (engine.status === 'ready' || engine.status === 'checking') {
+      showToast(t('toast.estimLoaded', { file }), 'info', 3000);
+    } else {
+      showToast(t('toast.estimDeviceMissing', { device: engine.settings.deviceLabel || t('connection.estim.unnamedOutput') }), 'warn', 6000);
+    }
+  }
+
+  /** What the e-stim audio engine reports, said where the user can see it. */
+  _onEstimEvent(e) {
+    const engine = this.estimAudio;
+    const device = e.label || engine?.settings?.deviceLabel || t('connection.estim.unnamedOutput');
+    switch (e.type) {
+      case 'deviceIdChanged': {
+        // Found by its name under a new id: keep the new id.
+        const saved = this.settings.get('estim') || {};
+        this.settings.set('estim', { ...saved, deviceId: e.id, deviceLabel: e.label });
+        engine.settings = { ...engine.settings, deviceId: e.id, deviceLabel: e.label };
+        break;
+      }
+      case 'deviceLost':
+        showToast(t('toast.estimDeviceLost', { device }), 'warn', 8000);
+        break;
+      case 'deviceReady':
+      case 'change': {
+        // An output newly set (or back) with a video loaded: look for its file.
+        const id = engine?.settings?.deviceId || '';
+        if (id !== this._estimDeviceSeen) {
+          this._estimDeviceSeen = id;
+          if (this._currentVideoPath && !engine.file) this._loadEstimForCurrent();
+        }
+        // The Stop all buttons show while the output is there, with no other device connected too.
+        const ready = engine?.status === 'ready';
+        if (ready !== !!this._estimReadySeen) {
+          this._estimReadySeen = ready;
+          this._paintNavDevices?.();
+          this._updatePlayerSyncChip?.();
+        }
+        break;
+      }
+      case 'rateHeld':
+        if (engine?.file) showToast(t('toast.estimRate', { rate: String(Math.round(e.rate * 100) / 100) }), 'info', 5000);
+        break;
+      case 'fileError':
+        showToast(t('toast.estimFileError', { file: String(e.file || '').split(/[\\/]/).pop() }), 'error', 6000);
+        break;
+      case 'error':
+        showToast(t('toast.estimError', { device }), 'error', 8000);
+        break;
+      default:
+        break;
+    }
+  }
+
+  /**
    * The playing video's Stash scene markers on the seek bar's chapter strip
    * (Stash S1, Dave's answer 3), next to the script's chapters. Only while
    * Stash is on and the video is linked, from the scene of the link's own
@@ -5844,7 +6100,8 @@ class App {
         }).catch(failed);
       } catch { failed(); }
     };
-    attempt(0);
+    // The first try once the backend listens (after-backend-ready.js).
+    afterBackendReady(() => attempt(0));
   }
 
   /** A restarted backend holds no tag slice, and its harvest pass runs again. */
@@ -6100,10 +6357,18 @@ class App {
     chip.hidden = false;
     chip.dataset.state = compact.state;
     if (text.textContent !== compact.label) text.textContent = compact.label;
-    // Stop all beside it while a device (or an Audience room) is there (DESIGN.md §2.15).
+    // Stop all beside it while a device, an e-stim output or an Audience room is there (DESIGN.md §2.15).
     const stopBtn = document.getElementById('btn-player-stop-all');
-    if (stopBtn) stopBtn.hidden = !((this._getConnectedDeviceCount?.() || 0) > 0 || this.audienceBridge?.roomActive);
+    if (stopBtn) {
+      stopBtn.hidden = !((this._getConnectedDeviceCount?.() || 0) > 0 || this.audienceBridge?.roomActive || this._estimOutputReady?.());
+    }
   }
+
+  /**
+   * The e-stim output is chosen and present: something Stop all stops (DESIGN.md §1.6 S1), though it is not counted
+   * as a connected device (it needs no script and has no sync state).
+   */
+  _estimOutputReady() { return this.estimAudio?.status === 'ready'; }
 
   /**
    * Count total connected devices across Handy and Buttplug.
@@ -6143,7 +6408,9 @@ class App {
 
   /** The nav bar's Devices pill, from the devices themselves (setDeviceStatus). */
   _paintNavDevices() {
-    this.navBar?.setDeviceStatus({ devices: this._connectedDevices(), connecting: !!this._handyConnecting });
+    this.navBar?.setDeviceStatus({
+      devices: this._connectedDevices(), connecting: !!this._handyConnecting, stoppable: !!this._estimOutputReady?.(),
+    });
   }
 
   _getConnectedDeviceCount() {
@@ -6383,6 +6650,21 @@ class App {
     if (!c || !Number.isFinite(c.min) || !Number.isFinite(c.max)) return null;
     if (c.min === 0 && c.max === 100) return null;  // no-op
     return { min: c.min, max: c.max };
+  }
+
+  /**
+   * The Autoblow's range {min,max} (`autoblow.range`; es.bucktooth035,
+   * EroScripts #514 / #516): the whole stroke squashed into the window,
+   * baked into every Autoblow upload before its output limits. Null when
+   * unset, a no-op (0-100) or degenerate. Absent = no rescale (no default
+   * in electron/store.js, like `autoblow.cutoff`).
+   */
+  _autoblowRangeFromSettings() {
+    const r = this.settings?.get?.('autoblow.range');
+    if (!r || !Number.isFinite(r.min) || !Number.isFinite(r.max)) return null;
+    if (r.min === 0 && r.max === 100) return null;  // no-op
+    if (r.min >= r.max) return null;
+    return { min: r.min, max: r.max };
   }
 
   /**
@@ -6845,10 +7127,13 @@ class App {
     if (this.tcodeManager?.connected) step('tcode', () => { this.tcodeManager.stop(); });
     if (this.autoblowManager?.connected) step('autoblow', () => { this.autoblowManager.syncStop()?.catch?.(() => {}); });
     if (this.audienceBridge?.roomActive) step('audience', () => { this.audienceBridge.hsspStopAll()?.catch?.(() => {}); });
+    // E-stim audio: silent now, and stays silent until the player is seen paused.
+    if (this.estimAudio) step('e-stim audio', () => this.estimAudio.stopAll());
     console.log(`[StopAll] from ${source}: ${done.join(', ') || 'nothing was running'}`);
 
     const devices = this._getConnectedDeviceCount?.() || 0;
-    showToast(t(devices > 0 || this.audienceBridge?.roomActive ? 'toast.stopAllDone' : 'toast.stopAllNoDevices'), 'info', 4000);
+    showToast(t(devices > 0 || this.audienceBridge?.roomActive || this._estimOutputReady?.()
+      ? 'toast.stopAllDone' : 'toast.stopAllNoDevices'), 'info', 4000);
     // S2: a phone or headset still playing must not drive the devices again,
     // not even until its pause arrives (live, 2026-11-23: a phone that played
     // on moved the device 56 ms after the stop). Held at once, AFTER the stops
@@ -6947,6 +7232,16 @@ class App {
    * scriptRangeAround); null with no script (the pattern then measures
    * against the whole 0-100 range).
    */
+  /**
+   * The whole script's range, for "Follow the script" on the Autoblow (test
+   * run 2026-12-18 T7): known when the video's script goes up, so Z can be
+   * parked after the video instead of uploaded at the press.
+   */
+  _patternWholeScriptRange() {
+    const actions = this.funscriptEngine?.getAuthoredActions?.() || this.funscriptEngine?.getActions?.() || [];
+    return scriptRangeAround(actions, 0, Number.MAX_SAFE_INTEGER);
+  }
+
   _patternScriptRange() {
     const actions = this.funscriptEngine?.getAuthoredActions?.() || this.funscriptEngine?.getActions?.() || [];
     // NOW on the clock that drives playback, as the sync engines are bound
@@ -7894,6 +8189,8 @@ class App {
     // A Settings Test running (pf-fixup): Z takes the devices, the test ends.
     if (active && (this._fillerTest?.running || this._handyTest)) this._fillerTest?.stop();
     this._edgeActive = !!active;
+    // E-stim audio is silent while Z holds; the release fades it back in.
+    this.estimAudio?.setHeld?.(!!active);
     // Started as a toggle (the setting, or a global hotkey: `force` on a
     // press comes only from there): its carried note says press, not release.
     if (active) this._edgeToggled = mode === 'toggle' || force;
@@ -8093,7 +8390,18 @@ class App {
     // or the Handy from theirs. It stops at the press (same tick), so an
     // edge never runs on through its upload.
     if (autoblowPlays) {
-      try { this._engageAutoblowForEdge(content, { once }); } catch (err) {
+      // "Follow the script" on the Autoblow is the WHOLE script's range (test
+      // run 2026-12-18 T7, Dave's choice A): the same content
+      // _autoblowParkedPatterns parked after the video, so the press starts
+      // it with no upload and no stand-still. Other devices keep the range
+      // around now.
+      let abContent = content;
+      if (pattern.rangeMode === 'script') {
+        try {
+          abContent = choiceSource(pattern, { scriptRange: this._patternWholeScriptRange?.() || null })?.content || content;
+        } catch { abContent = content; }
+      }
+      try { this._engageAutoblowForEdge(abContent, { once }); } catch (err) {
         console.warn('[EdgeHold] Autoblow pattern engage failed:', err?.message || err);
       }
     }
@@ -8423,11 +8731,12 @@ class App {
     const sync = this.autoblowSync;
     const holds = (this._autoblowPatternHolds ||= { orgasm: null, edge: null, test: null });
     const cutoff = this._cutoffFromSettings('autoblow');
+    const range = this._autoblowRangeFromSettings?.() ?? null;
     // Parked after the video (autoblow-park.js): started there, no upload,
     // and the video plays on until it does (Z too: the pattern replaces it
     // at once rather than after a stop). Changed since the upload, or one
     // that depends on the moment: uploaded as before.
-    const slot = feature === 'test' ? null : (sync.parkedSlotFor?.(feature, content, { once, cutoff }) || null);
+    const slot = feature === 'test' ? null : (sync.parkedSlotFor?.(feature, content, { once, cutoff, range }) || null);
     if (!slot && feature !== 'test' && sync.hasParked?.(feature)) {
       console.log(`[${logTag}] the parked pattern is not this one (changed since the upload, or measured now): uploading it`);
     }
@@ -8441,6 +8750,7 @@ class App {
       autoblowManager: this.autoblowManager,
       content,
       cutoff,
+      range,
       once,
       isCurrent,
       logTag,
@@ -8555,18 +8865,20 @@ class App {
   /**
    * X's and Z's patterns to park after the video in the Autoblow's upload
    * (autoblow-park.js; xander4367's log, 2026-12-04): the same content the
-   * press would send. Z following the script is measured at the press, so
-   * it is never parked; nor is anything without the Autoblow connected.
-   * @returns {Array<{feature: string, content: string, once: boolean, cutoff: object|null}>}
+   * press would send. Z following the script uses the whole script's range
+   * on the Autoblow (test run 2026-12-18 T7), so it is parked too. Nothing
+   * is parked without the Autoblow connected.
+   * @returns {Array<{feature: string, content: string, once: boolean, cutoff: object|null, range: object|null}>}
    */
   _autoblowParkedPatterns() {
     if (!this.autoblowManager?.connected) return [];
     const out = [];
     const cutoff = this._cutoffFromSettings('autoblow');
+    const range = this._autoblowRangeFromSettings?.() ?? null;
     try {
       const plan = this._orgasmPlan || null;
       const xContent = plan?.autoblowPath ? (this._orgasmContentCache?.get(plan.autoblowPath) || null) : null;
-      if (xContent && plan.stopsAutoblow !== false) out.push({ feature: 'orgasm', content: xContent, once: plan.once === true, cutoff });
+      if (xContent && plan.stopsAutoblow !== false) out.push({ feature: 'orgasm', content: xContent, once: plan.once === true, cutoff, range });
     } catch (err) {
       console.warn('[OrgasmSwitch] the finisher could not be parked:', err?.message || err);
     }
@@ -8574,9 +8886,13 @@ class App {
       const get = (k) => this.settings?.get?.(k);
       if (edgeHoldAction(get('player.edgeHoldAction')) === 'pattern') {
         const pattern = readPatternChoice('edge', patternChoicePlayer(get));
-        if (pattern.id !== null && pattern.rangeMode !== 'script') {
-          const src = choiceSource(pattern, { scriptRange: null });
-          if (src?.content) out.push({ feature: 'edge', content: src.content, once: src.once === true, cutoff });
+        // "Follow the script" too (test run T7, choice A): on the Autoblow it
+        // is the whole script's range, known at the upload, as X's is; the
+        // press (_edgePatternStart) builds the same content.
+        if (pattern.id !== null) {
+          const scriptRange = pattern.rangeMode === 'script' ? (this._patternWholeScriptRange?.() || null) : null;
+          const src = choiceSource(pattern, { scriptRange });
+          if (src?.content) out.push({ feature: 'edge', content: src.content, once: src.once === true, cutoff, range });
         }
       }
     } catch (err) {
@@ -8693,20 +9009,22 @@ class App {
   }
 
   /**
-   * What the Autoblow is sent: extend → fill → clamp, `_handyUploadContent`
-   * without the invert (the Autoblow has none). Its script plays on the
-   * device's clock too, so the same transforms are baked in, and every
-   * Autoblow upload goes through here (FT-113: the VR, phone and route
-   * uploads sent the raw script, no limits, no filler).
+   * What the Autoblow is sent: extend → fill → range → clamp,
+   * `_handyUploadContent` without the invert (the Autoblow has none) and
+   * with its range (the Handy's Stroke Range is the device's own slide
+   * zone; the Autoblow has none, so the rescale is baked in: #514 / #516).
+   * Its script plays on the device's clock too, so the same transforms are
+   * baked in, and every Autoblow upload goes through here (FT-113: the VR,
+   * phone and route uploads sent the raw script, no limits, no filler).
    */
   _autoblowUploadContent(rawContent, { durationMs } = {}) {
     const extenderEnabled = !!this.settings?.get?.('player.rangeExtender.enabled');
-    return clampRawScriptContent(
+    return limitRawScriptContent(
       fillRawScriptContent(
         extendRawScriptContent(rawContent, extenderEnabled),
         this._fillerOptionsForUpload(durationMs),
       ),
-      this._cutoffFromSettings('autoblow'),
+      { range: this._autoblowRangeFromSettings?.() ?? null, cutoff: this._cutoffFromSettings('autoblow') },
     );
   }
 
@@ -9135,7 +9453,9 @@ class App {
     this._currentIsRemote = !!file._remote;
     this.videoPlayer.loadSource(videoUrl, file.name, loadOpts);
     if (this._currentVideoPath) this._applyVideoFrameRate?.(this._currentVideoPath);
-    this.progressBar.setVideoSource(videoUrl);
+    // A script's silent track (forum #523) has no frames for the seek
+    // preview: a hidden decoder on it would paint black thumbnails.
+    this.progressBar.setVideoSource(file._scriptOnly ? null : videoUrl);
     this._updateCategoryDots();
     // Refresh the queue panel state so the "Now playing" row updates
     // and upcoming re-derives from the new context.
@@ -9160,6 +9480,9 @@ class App {
     // Its Stash scene's markers on the seek bar (Stash S1), or the previous
     // video's taken off.
     this._applyStashMarkers?.();
+
+    // Its e-stim audio file, when an e-stim output is set (lr_x3, 2026-12-11).
+    this._loadEstimForCurrent?.();
 
     // One-time HEVC codec install guidance — fires once per session if
     // the OS lacks a hardware HEVC decoder (and the user hasn't
@@ -9206,8 +9529,9 @@ class App {
 
     // Auto-pair: check pending funscripts for matching name. Skipped for
     // remote streams in v1 (script is attached manually in the Load-from-URL
-    // dialog; EroScripts auto-match is a planned follow-up).
-    if (!file._remote) {
+    // dialog; EroScripts auto-match is a planned follow-up), and for a
+    // script's silent track (forum #523): the script IS what it plays.
+    if (!file._remote && !file._scriptOnly) {
       const match = this._pendingFunscripts.find((f) => isAutoMatch(file.name, f.name));
       if (match) {
         this._pendingFunscripts = this._pendingFunscripts.filter((f) => f !== match);
@@ -9499,7 +9823,24 @@ class App {
     const where = String(file?.path || file?.name || '');
     const audio = audioOnly || (!file?._remote && isAudioPath(where));
     const name = file?.name || where.split(/[\\/]/).pop();
-    setPlayerAudioTile(document.getElementById('video-wrapper'), audio && name ? String(name) : null);
+    setPlayerAudioTile(document.getElementById('video-wrapper'), audio && name ? String(name) : null, {
+      // the visualiser's style, picked by right-clicking the tile (Dave 2026-12-15)
+      style: this.settings?.get?.('player.audioVisualiser'),
+      onStyleChange: (style) => this._onAudioVisualiserStyle?.(style, 'main'),
+    });
+  }
+
+  /**
+   * The audio visualiser's style was picked from the tile's right-click menu,
+   * here (`from` 'main') or in the pop-out player ('popout', which has no
+   * settings store). Saved as `player.audioVisualiser`, and the other window
+   * is brought in step.
+   */
+  _onAudioVisualiserStyle(style, from) {
+    if (!VISUALISER_STYLES.includes(style)) return;
+    this.settings?.set?.('player.audioVisualiser', style);
+    if (from === 'popout') setPlayerAudioVisualiserStyle(document.getElementById('video-wrapper'), style);
+    else window.funsync?.playerPopoutRelay?.('to-popout', PLAYERWIN.makeMessage(PLAYERWIN.SET_AUDIO_VIZ_STYLE, { style }));
   }
 
   async _reportUndecodedVideoTrack(path, stage) {
@@ -10585,6 +10926,11 @@ class App {
       btn?.setAttribute('aria-checked', String(on));
       return;
     }
+    if (type === PLAYERWIN.SET_AUDIO_VIZ_STYLE) {
+      // Picked in the pop-out's audio tile menu: main saves it and mirrors it.
+      this._onAudioVisualiserStyle?.(payload.style, 'popout');
+      return;
+    }
     if (type === PLAYERWIN.LOAD_PREV) { this._playPrev(); return; }
     if (type === PLAYERWIN.STOP_ALL) { this.stopEverything({ source: 'popout' }); return; }
     if (type === PLAYERWIN.LOAD_NEXT) { this._playNext(); return; }
@@ -11034,6 +11380,8 @@ class App {
         placement: this.settings?.get?.('player.inlineVizPlacement') === 'below' ? 'below' : 'overlay',
         timelineView: this._inlineTimelineView(),
       },
+      // The audio tile's visualiser style (right-click menu; the pop-out has no settings store).
+      audioVisualiser: this.settings?.get?.('player.audioVisualiser') || 'strip',
       video: null, // sent separately via LOAD_VIDEO (unified first-open + re-route)
     }));
   }
@@ -11274,6 +11622,8 @@ class App {
     if (this.autoblowSync && this.autoblowManager?.connected) {
       this.autoblowSync.player = proxyPlayer; this.autoblowSync.start();
     }
+    // E-stim audio follows the pop-out's clock (it plays in this window).
+    this.estimAudio?.setPlayer?.(proxyPlayer);
 
     // Repoint Up Next onto the proxy so its countdown + auto-advance track
     // the POP-OUT's clock (the inline <video> is paused — it never reaches
@@ -11336,6 +11686,7 @@ class App {
     if (this.tcodeSync) this.tcodeSync.player = localPlayer;
     if (this.syncEngine) this.syncEngine.player = localPlayer;
     if (this.autoblowSync) this.autoblowSync.player = localPlayer;
+    this.estimAudio?.setPlayer?.(localPlayer);
     // Rebind Up Next to the inline player and drop any card that was
     // streamed to the (now closed) pop-out; check() re-shows it inline if
     // the inline playhead is still in the trailing zone.
@@ -12637,8 +12988,23 @@ class App {
       return load;
     }
     // A script with no video (the Library's Scripts filter, a playlist's
-    // script entry; Dave, 2026-11-26): the script player plays it.
-    if (/\.funscript$/i.test(String(videoData?.path ?? ''))) return this._playScriptEntry(videoData);
+    // script entry; Dave, 2026-11-26): the script player plays it. With
+    // "Play scripts without a video in the player" on (forum #523), the
+    // player plays it as a video instead: a silent track as long as the
+    // script, with everything a video gets (heatmap, timeline, simulator,
+    // Up Next), from here on through the same steps.
+    let scriptVideo = null;
+    if (/\.funscript$/i.test(String(videoData?.path ?? ''))) {
+      if (!this._scriptsPlayInPlayer?.()) return this._playScriptEntry(videoData);
+      const seq = this._scriptVideoSeq = (this._scriptVideoSeq || 0) + 1;
+      const gen = this._videoLoadGen;
+      scriptVideo = await this._scriptAsVideo(videoData);
+      // Unreadable (said), or something else was opened while it was read.
+      if (!scriptVideo || seq !== this._scriptVideoSeq || gen !== this._videoLoadGen) return undefined;
+      funscriptData = scriptVideo.funscriptData;
+      subtitleData = null;
+      variants = [];
+    }
     // A video replacing a playlist's script entry: the script player gives
     // the devices back first, as one video gives way to the next.
     if (this._scriptEntry) await this._endScriptEntry();
@@ -12795,7 +13161,9 @@ class App {
     // A saved stream (2026-11-23): its page looked up now and the fresh
     // stream played as this library video (its key stays its path).
     let loadData = videoData;
-    if (videoData?._stream || String(videoData?.path ?? '').startsWith('stream:')) {
+    if (scriptVideo) {
+      loadData = scriptVideo.file;              // the silent track, no path (forum #523)
+    } else if (videoData?._stream || String(videoData?.path ?? '').startsWith('stream:')) {
       loadData = await this._prepareSavedStream(videoData);
       if (!loadData) return undefined;          // said why; nothing removed
     }
@@ -12960,8 +13328,9 @@ class App {
     }
     if (subtitleData) {
       this._loadSubtitleFromLibrary(subtitleData);
-    } else if (!videoData?._remote && !videoData?._stream) {
+    } else if (!videoData?._remote && !videoData?._stream && !/\.funscript$/i.test(String(videoData?.path ?? ''))) {
       // No subtitle file beside it: the subtitles inside it (#268), not awaited.
+      // (A script played as a video, forum #523, is no file to look into.)
       this._loadEmbeddedSubtitles?.(videoData?.path);
     }
     // Honor a per-video pinned default variant (lr_x3 request): once the
@@ -14051,6 +14420,16 @@ class App {
     }
   }
 
+  /**
+   * The controls just faded: a focused plain skip button fades with them, so it lets the focus go (Space would
+   * otherwise skip to the next action with nothing on screen). A countdown stays visible and keeps it.
+   */
+  _blurFadedGapSkip() {
+    const overlay = document.getElementById('gap-skip-overlay');
+    if (!overlay || overlay.classList.contains('gap-skip--countdown')) return;
+    if (overlay.contains(document.activeElement)) document.activeElement.blur();
+  }
+
   _wireGapSkipUI() {
     const overlay = document.getElementById('gap-skip-overlay');
     const btnSkip = document.getElementById('gap-skip-btn');
@@ -14069,6 +14448,8 @@ class App {
 
     this.gapSkipEngine.onShowOverlay = (gap, countdown, gapType) => {
       overlay.hidden = false;
+      // a countdown stays on screen when the UI fades (its Cancel stops a skip); the plain button fades with the UI
+      overlay.classList.toggle('gap-skip--countdown', countdown !== null);
       const label = gapSkipLabel(gapType);
 
       if (countdown !== null) {
@@ -14082,6 +14463,7 @@ class App {
 
     this.gapSkipEngine.onHideOverlay = () => {
       overlay.hidden = true;
+      overlay.classList.remove('gap-skip--countdown');
     };
 
     this.gapSkipEngine.onCountdownTick = (remaining) => {
@@ -17842,6 +18224,75 @@ class App {
     return ok;
   }
 
+  /**
+   * Settings > Playback > Player "Play scripts without a video in the
+   * player" (powerkool, forum #523). Off (the default): the script player,
+   * as before. The player pop-out cannot open the silent track (a blob: URL
+   * belongs to this window), so with it open the script player plays them.
+   */
+  _scriptsPlayInPlayer() {
+    return this.settings?.get?.('player.scriptsInPlayer') === true && !this._playerWindowActive;
+  }
+
+  /**
+   * A script with no video, ready to play as one (forum #523): its text, and
+   * a silent track as long as the script for the <video> to play. The track
+   * has no path, as a dropped File has none, so nothing that treats the
+   * playing path as a video file (resume, recent files, ffprobe, the
+   * pop-out, remux) ever sees the .funscript. null when the script cannot
+   * be read or holds no actions (a toast says so).
+   * @param {{ name?: string, path: string }} entry
+   * @returns {Promise<{ file: File, funscriptData: object }|null>}
+   */
+  async _scriptAsVideo(entry) {
+    const path = entry?.path;
+    const fileName = String(path ?? '').split(/[\\/]/).pop();
+    const name = String(entry?.name || fileName).replace(/\.funscript$/i, '');
+    let content = null;
+    try { content = path ? await window.funsync?.readFunscript?.(path) : null; } catch { /* said below */ }
+    if (!isPlayableFunscript(content)) {
+      showToast(t('scriptPlayer.readFailed', { name }), 'error', 5000);
+      return null;
+    }
+    const seconds = silentTrackSeconds(scriptLengthMs(content));
+    const file = new File(silentWavParts(seconds), `${name}.funscript`, { type: 'audio/wav' });
+    file._scriptOnly = true;
+    return {
+      file,
+      // As the library's resolvePlayData builds it: a Save in the editor
+      // writes the script that was opened.
+      funscriptData: { name: fileName, textContent: content, _funscriptPath: path },
+    };
+  }
+
+  /**
+   * A Play all item that is a script with no video, played in the player as
+   * a video (forum #523). The steps a video item takes, around the read: the
+   * player opens, the silent track loads and autoplays (held for a Handy or
+   * Autoblow upload), the script loads on it, and Play all's own advance is
+   * armed for its end. Next pressed while it is read wins: the read is
+   * dropped.
+   */
+  async _playQueueScriptInPlayer(item) {
+    const seq = this._scriptVideoSeq = (this._scriptVideoSeq || 0) + 1;
+    const gen = this._videoLoadGen;
+    const index = this._playQueueIndex;
+    const loaded = await this._scriptAsVideo(item);
+    if (!loaded || seq !== this._scriptVideoSeq || gen !== this._videoLoadGen || index !== this._playQueueIndex) return false;
+    // The first item, or the one after a script the script player played.
+    this._openPlayerForNext = false;
+    if (!this._playerWindowActive && this._currentView?.() !== 'player') this._navigateTo('player');
+    this._resetCustomRoutingState();
+    this.loadVideo(loaded.file, { skipViewSwitch: true, autoPlay: true });
+    const ownGen = this._videoLoadGen;
+    this._markCloudUploadsPending();
+    await this._loadPlayContent({ name: item.name, path: item.path }, loaded.funscriptData, null, []);
+    if (this._videoLoadGen !== ownGen) return true;   // moved on while it loaded
+    this._updateQueueUI();
+    this._armQueueEndedListener();
+    return true;
+  }
+
   /** A playlist's script entry gives way (a video or another entry plays): the devices go back. */
   async _endScriptEntry() {
     this._scriptEntry = null;
@@ -18373,6 +18824,13 @@ class App {
         this._queueEndedListener = null;
       }
       this._updateQueueUI();
+      // Or in the player, as a video, when the setting says so (forum #523).
+      if (this._scriptsPlayInPlayer?.()) {
+        this._playQueueScriptInPlayer(item).catch((err) => {
+          console.warn('[Queue] playing the script in the player failed:', err?.message || err);
+        });
+        return;
+      }
       this._playScriptEntry({ name: item.name, path: item.path, _playContext: this._currentPlayContext });
       return;
     }
@@ -18907,6 +19365,9 @@ class App {
     // implicit because this is the rule that stops finished videos
     // resuming at their own credits.
     video.addEventListener('ended', () => this._recordResumePosition({ force: true }));
+    // A short clip's last stretch counts toward its play (test run T2).
+    video.addEventListener('pause', () => this._samplePlayCount({ final: true }));
+    video.addEventListener('ended', () => this._samplePlayCount({ final: true }));
 
     // A detached pop-out owns the only playing <video>, so none of the
     // listeners above fire while it drives. This tick samples the proxy
@@ -19060,26 +19521,37 @@ class App {
 
   /**
    * Count a play (the "Most Played" sort; Xai, 2026-12-04): once a video has
-   * PLAYED for 10 s in one opening, from any view (a playlist, the library,
+   * PLAYED for 10 s in one opening (a shorter one: most of its length,
+   * playCountThreshold; test run 2026-12-18 T2), from any view (a playlist, the library,
    * a file). Played time, not position: a step forward no longer than the
    * wall time since the last sample allows (at up to 2.5x speed) counts, a
    * seek does not. Read from the resume clock, so the pop-out, the phone and
    * a headset playing this video count too. One write per opening, to
    * `library.playCounts[path]` = `{count, lastAt}`.
    */
-  _samplePlayCount() {
-    const path = this._currentVideoPath || null;
+  _samplePlayCount({ final = false } = {}) {
+    // While a phone plays a library video, that video is the one played,
+    // whatever this window has open (test run 2026-12-18 T2: a phone play
+    // counted only when the desktop had the same file open). A phone opening
+    // is an opening of its own: two separate phone plays of a 9 s file added
+    // up to one, the desktop's load generation unchanged between them; the
+    // phone's load counter (_onRemotePhoneVideo) tells them apart.
+    const phoneOn = !!(this._remoteActive && this._remoteProxy?.asVideoPlayerWrapper && this._phoneSyncOffsetPath);
+    const path = (phoneOn ? this._phoneSyncOffsetPath : this._currentVideoPath) || null;
     if (!path) return;
-    const gen = this._videoLoadGen;
+    const gen = phoneOn ? null : this._videoLoadGen;
+    const phone = phoneOn ? (this._remotePhoneLoadGen || 0) : null;
     let st = this._playCountState;
-    if (!st || st.gen !== gen || st.path !== path) {
-      st = { gen, path, watched: 0, at: null, wall: 0, done: false };
+    if (!st || st.gen !== gen || st.path !== path || st.phone !== phone) {
+      st = { gen, path, phone, watched: 0, at: null, wall: 0, done: false };
       this._playCountState = st;
     }
     if (st.done) return;
-    const clock = this._resumeClockSource();
+    const clock = phoneOn ? this._remoteProxy.asVideoPlayerWrapper() : this._resumeClockSource();
     const now = Date.now();
-    if (!clock || clock.paused) { st.at = null; return; }
+    // `final`: the clock has just paused or ended; the stretch played up to
+    // here still counts (a short clip ends before the next tick samples it).
+    if (!clock || (clock.paused && !final)) { st.at = null; return; }
     const at = Number(clock.currentTime);
     if (!Number.isFinite(at)) return;
     if (st.at !== null) {
@@ -19087,14 +19559,27 @@ class App {
       const allowed = ((now - st.wall) / 1000) * 2.5 + 0.5;
       if (step > 0 && step <= allowed) st.watched += step;
     }
-    st.at = at;
+    st.at = clock.paused ? null : at;
     st.wall = now;
-    if (st.watched < 10) return;
+    if (st.watched < playCountThreshold(clock.duration)) return;
     st.done = true;
     const map = { ...(this.settings?.get?.('library.playCounts') || {}) };
     const before = Number(map[path]?.count);
     map[path] = { count: (Number.isFinite(before) && before > 0 ? before : 0) + 1, lastAt: now };
     this.settings?.set?.('library.playCounts', map);
+  }
+
+  /**
+   * The phone's plays are sampled at its own play, pause and end too, not
+   * only by the 15 s tick: a clip shorter than a tick was never seen playing
+   * (test run 2026-12-18 T2). Once per proxy.
+   */
+  _watchPhonePlayCount(proxy) {
+    if (!proxy?.addEventListener || proxy._playCountWatched) return;
+    proxy._playCountWatched = true;
+    proxy.addEventListener('playing', () => this._samplePlayCount());
+    proxy.addEventListener('pause', () => this._samplePlayCount({ final: true }));
+    proxy.addEventListener('ended', () => this._samplePlayCount({ final: true }));
   }
 
   /** Public-ish read for library / playlists card rendering. */

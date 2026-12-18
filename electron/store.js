@@ -96,6 +96,11 @@ const DEFAULTS = {
       // library remembers too and asks), 'always' (resumes, with a toast).
       // MUST match SETTINGS_DEFAULTS in settings-panel.js.
       resumeFromLibrary: 'off',
+      // A script with no video (Filters > Scripts, a playlist's script
+      // entry) plays in the full player over a silent track, as a video
+      // does (powerkool, forum #523). Off: the script player, as before.
+      // MUST match SETTINGS_DEFAULTS in settings-panel.js.
+      scriptsInPlayer: false,
       // 'multi' since 0.9.3 — see the matching entry in settings-panel.js's
       // SETTINGS_DEFAULTS, which MUST agree with this one.
       //
@@ -208,6 +213,9 @@ const DEFAULTS = {
       inlineVizPlacement: 'overlay',
       // A row of frames along the seek bar (powerkool #433, 2026-11-23): off by default (Dave).
       seekFrameStrip: false,
+      // The audio visualiser's style in the player's audio tile, picked by right-clicking the tile (Dave 2026-12-15):
+      // 'strip' (the loudness strip, as it was), 'spectrum', 'wave' or 'spiral' (the hypnosis spiral).
+      audioVisualiser: 'strip',
       // The Timeline overlay's window (ms: 5000 / 10000 / 20000 / 30000) and
       // where its playhead sits ('centre' or 'left', more of what is coming).
       // zaikechi #381, 2026-11-22: 5 s, centred, as it always was.
@@ -462,6 +470,20 @@ const DEFAULTS = {
     // viewer list (`audience.viewers`) has no default here.
     audience: {
       hideKeys: true,
+    },
+    // E-stim audio (lr_x3, Discord 2026-12-11; renderer/js/estim-audio.js):
+    // a video's e-stim audio file played on one chosen sound output. Off
+    // until an output is chosen (deviceId ''); the label finds it again if
+    // its id changes. level = the safety cap, 70 like the Buttplug e-stim
+    // cap; fadeInMs on every start; buildUpPct 0 = the full level from the
+    // start; delayMs -2500..2500 in 25 ms steps. New keys: no migration.
+    estim: {
+      deviceId: '',
+      deviceLabel: '',
+      level: 70,
+      fadeInMs: 1000,
+      buildUpPct: 0,
+      delayMs: 0,
     },
     // Stash link (S1, notes/features/DESIGN-stash-s1.md (c)). Every default
     // is today's app: nothing Stash anywhere. `url` is the address, '' =

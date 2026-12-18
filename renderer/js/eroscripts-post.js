@@ -72,12 +72,22 @@ export function postUrl(raw) {
   } catch { return null; }
 }
 
-/** Is this an EroScripts host (images from it go with the session)? */
+// Where the forum keeps new uploads since its move (December 2026, forum
+// #518): its own pictures, so they load without asking. Same list as
+// FORUM_UPLOAD_HOSTS in electron/eroscripts-api.js (main fetches them, with
+// no cookie).
+export const FORUM_UPLOAD_HOSTS = Object.freeze(['discourse.s3.eu-central-lz-sof-a.cloud.ovh.net']);
+
+/**
+ * Is this the forum's own image: an EroScripts host (fetched with the
+ * session) or its upload store (without)? Either loads without a click.
+ */
 export function isForumUrl(url) {
   try {
     const u = new URL(url);
     const h = u.hostname.toLowerCase();
-    return u.protocol === 'https:' && (h === 'eroscripts.com' || h.endsWith('.eroscripts.com'));
+    if (u.protocol !== 'https:') return false;
+    return h === 'eroscripts.com' || h.endsWith('.eroscripts.com') || FORUM_UPLOAD_HOSTS.includes(h);
   } catch { return false; }
 }
 

@@ -2702,3 +2702,18 @@ describe('feeds: one pill group, the rest in the ▾ menu', () => {
     expect(document.querySelector('.es-feeds__more-wrap').hidden).toBe(true);
   });
 });
+
+describe('a tube site preview clip is not the post video (2026-12-10, post 102650)', () => {
+  it('a Pornhub GIF preview is left out of the links and never checked or offered', async () => {
+    const GIF = 'https://dl.phncdn.com/pics/gifs/040/928/141/40928141a.webm';
+    answer.links = [{ url: GIF, text: 'preview' }, ...answer.links];
+    classified[GIF] = { kind: 'preview', host: 'dl.phncdn.com', supported: false, reason: 'preview' };
+    const { view } = makeView();
+    await openWindow(view);
+    const checked = calls.filter((c) => c.path === '/check').flatMap((c) => c.body.links);
+    expect(checked).not.toContain(GIF);
+    const listed = [...document.querySelectorAll('.es-dl__more .es-view__link')].map((r) => r.textContent);
+    expect(listed.join(' ')).not.toContain('phncdn');
+    expect(rowValue(1).textContent).toContain(fill(TAB.dl.from, { host: 'Pixeldrain' }));
+  });
+});

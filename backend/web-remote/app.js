@@ -15,11 +15,13 @@ import { t, initWebRemoteI18n, translatePage, getCurrentLocale, remoteSearchTags
 import { subtitleTrackLabel, pickEmbeddedTrack, mayHaveEmbeddedSubtitles } from './subtitle-tracks.js';
 import { shuffle as shuffleList, balancedShuffle } from './shuffle.js';
 import { chipModel, FILTER_DEFAULTS } from './filter-chips.js';
+import { FIT_DEVICES, DEVICE_NAMES, normalizeSpeedFit, speedFitActive, applySpeedFit, clampPercent, sharesMissing } from './device-fit.js';
 // The desktop's tag filter, copied (P1 tags): the same algorithm on both,
 // pinned by tests/fixtures/tag-filter-parity.json.
 import { filterByTags, FACET_IDS, foldForMatch } from './tag-filter.js';
 import { PhoneFlatView, flatViewFormat } from './vr-flat.js';
 import { PinchZoom } from './pinch-zoom.js';
+import { isAudioName, attachAudioTile, buildAudioVizButton } from './audio-tile.js';
 
 /* ============================================================
    Phone-local play queue (F1, SCOPE-web-remote-2.md): Play All /
@@ -183,7 +185,11 @@ const storedState = loadFilterState();
 const SORT_FIELDS = [
   { field: 'name',      defaultDir: 'asc' },
   { field: 'filePath',  defaultDir: 'asc' },
+  // Added to library / Last updated / Most Played (2026-12-10), as on the desktop.
+  { field: 'addedAt',   defaultDir: 'desc' },
+  { field: 'updatedAt', defaultDir: 'desc' },
   { field: 'dateAdded', defaultDir: 'desc' },
+  { field: 'playCount', defaultDir: 'desc' },
   { field: 'duration',  defaultDir: 'asc' },
   { field: 'avgSpeed',  defaultDir: 'desc' },
   { field: 'maxSpeed',  defaultDir: 'desc' },
@@ -196,8 +202,14 @@ const SORT_LABELS = {
   'name:desc': 'webRemote.sortSheet.nameDesc',
   'filePath:asc': 'webRemote.sortSheet.filePathAsc',
   'filePath:desc': 'webRemote.sortSheet.filePathDesc',
+  'addedAt:desc': 'webRemote.sortSheet.addedAtDesc',
+  'addedAt:asc': 'webRemote.sortSheet.addedAtAsc',
+  'updatedAt:desc': 'webRemote.sortSheet.updatedAtDesc',
+  'updatedAt:asc': 'webRemote.sortSheet.updatedAtAsc',
   'dateAdded:desc': 'webRemote.sortSheet.dateAddedDesc',
   'dateAdded:asc': 'webRemote.sortSheet.dateAddedAsc',
+  'playCount:desc': 'webRemote.sortSheet.playCountDesc',
+  'playCount:asc': 'webRemote.sortSheet.playCountAsc',
   'duration:asc': 'webRemote.sortSheet.durationAsc',
   'duration:desc': 'webRemote.sortSheet.durationDesc',
   'avgSpeed:asc': 'webRemote.sortSheet.avgSpeedAsc',
@@ -216,6 +228,8 @@ let uiState = {
   // Name is still Z-A.
   sortDirs: { ...DEFAULT_SORT_DIRS, ...(storedState.sortDirs || {}) },
   vr: storedState.vr || 'all',             // all | vr | flat
+  // Videos or audio files (2026-12-15), as the desktop's Filters: session-only like there.
+  type: 'all',                             // all | video | audio
   view: storedState.view || 'grid',        // grid | list
   // The Tags filter (P1 tags, 2026-11-18): the keys picked in the filter
   // sheet. Every ticked tag, the length buckets OR (the desktop's
@@ -226,6 +240,13 @@ let uiState = {
   // picked tag, the length buckets either; filterByTags 'facets') or 'any'.
   // Session-only like the tags themselves.
   tagMode: 'all',
+  // EroScripts post, Tagged and Device speed (2026-12-10), as the desktop's
+  // Filters: session-only like there (saveFilterState leaves them out).
+  post: 'any',          // any | linked | unlinked
+  tagged: 'any',        // any | tagged | untagged
+  speedDevice: 'any',   // any | a FIT_DEVICES id
+  speedShow: 'fits',    // fits | tooFast
+  speedPercent: 5,      // allowed over the top speed, % of moving time
 };
 
 // The desktop's tag slice (/api/remote/tags): `{videoTags: {path: [key]},
@@ -755,18 +776,97 @@ function applyMatchedVrFilters(videos) {
   else if (uiState.tab === 'unmatched') out = out.filter(v => !v.hasFunscript);
   if (uiState.vr === 'vr') out = out.filter(v => isVRVideo(v.name));
   else if (uiState.vr === 'flat') out = out.filter(v => !isVRVideo(v.name));
+  if (uiState.type === 'audio') out = out.filter(v => isAudioName(v.path || v.name));
+  else if (uiState.type === 'video') out = out.filter(v => !isAudioName(v.path || v.name));
   // Tags: the desktop's own filter over the desktop's merged keys. A video
   // the slice has no tags for matches no picked tag.
   if (uiState.tags.length) {
     const mode = uiState.tagMode === 'any' ? 'any' : 'facets';
     out = filterByTags(out, { include: uiState.tags, mode }, remoteTags?.videoTags || {});
   }
+  // EroScripts post: the desktop decided each video's (`hasPost`, its own filter's rule).
+  if (uiState.post === 'linked') out = out.filter((v) => v.hasPost === true);
+  else if (uiState.post === 'unlinked') out = out.filter((v) => v.hasPost !== true);
+  // Tagged: any tag in the desktop's slice (the same tags its Tags filter has).
+  if (uiState.tagged === 'tagged' || uiState.tagged === 'untagged') {
+    const vt = remoteTags?.videoTags || {};
+    const want = uiState.tagged === 'tagged';
+    out = out.filter((v) => ((Array.isArray(vt[v.path]) ? vt[v.path].length : 0) > 0) === want);
+  }
+  // Device speed: the desktop's rules (device-fit.js).
+  const speed = speedFitState();
+  if (speedFitActive(speed)) out = applySpeedFit(out, speed);
   return out;
+}
+
+/** The Device speed filter as kept (device-fit.js normalizeSpeedFit). */
+function speedFitState() {
+  return normalizeSpeedFit({
+    device: uiState.speedDevice === 'any' ? null : uiState.speedDevice,
+    show: uiState.speedShow,
+    percent: uiState.speedPercent,
+  });
+}
+
+/** A device's name in the sheet and on its chip. */
+function speedDeviceLabel(id) {
+  if (id === 'handy2ProOverclocked') return t('webRemote.filterSheet.speedOverclocked', { device: DEVICE_NAMES.handy2Pro });
+  return DEVICE_NAMES[id] || String(id);
+}
+
+/** The sheet's Device speed rows: names, what is chosen, and the rows that show only once a device is. */
+function syncSpeedFitUI() {
+  for (const span of document.querySelectorAll('[data-speed-device]')) {
+    span.textContent = speedDeviceLabel(span.dataset.speedDevice);
+  }
+  const on = speedFitActive(speedFitState());
+  for (const el of document.querySelectorAll('[data-speed-fit-more]')) el.hidden = !on;
+  const pct = document.getElementById('speedFitPercent');
+  if (pct && document.activeElement !== pct) pct.value = String(uiState.speedPercent);
+}
+
+// The device-speed shares are worked out on request (the desktop's filter asks
+// the same way); while any scripted video still has none, the list is fetched
+// again now and then and the new shares merged in.
+let _sharesTimer = null;
+let _sharesAttempts = 0;
+const SHARES_MAX_ATTEMPTS = 20;
+const SHARES_INTERVAL_MS = 3000;
+
+function onSpeedDeviceChanged() {
+  syncSpeedFitUI();
+  if (!speedFitActive(speedFitState())) return;
+  fetch('/api/remote/speed-shares', { method: 'POST' }).catch(() => { /* asked again on the next pick */ });
+  _sharesAttempts = 0;
+  scheduleSharesRefresh();
+}
+
+function scheduleSharesRefresh() {
+  if (_sharesTimer || !library || sharesMissing(library) === 0) return;
+  if (_sharesAttempts >= SHARES_MAX_ATTEMPTS || !speedFitActive(speedFitState())) return;
+  _sharesTimer = setTimeout(async () => {
+    _sharesTimer = null;
+    _sharesAttempts++;
+    try {
+      const resp = await fetch('/api/remote/videos');
+      if (!resp.ok) return;
+      const fresh = (await resp.json()).videos || [];
+      const byId = new Map(fresh.map((v) => [v.id, v]));
+      let updated = 0;
+      for (const v of library || []) {
+        const hit = byId.get(v.id);
+        if (hit && hit.overCap && !v.overCap) { v.overCap = hit.overCap; updated++; }
+      }
+      if (updated > 0) rerenderCurrent();
+    } catch { /* the next try */ }
+    scheduleSharesRefresh();
+  }, SHARES_INTERVAL_MS);
 }
 
 /** Any of the sheet's filters narrowing the list (match, VR, tags)? */
 function filtersNarrow() {
-  return uiState.tab !== 'all' || uiState.vr !== 'all' || uiState.tags.length > 0;
+  return uiState.tab !== 'all' || uiState.vr !== 'all' || uiState.type !== 'all' || uiState.tags.length > 0
+    || uiState.post !== 'any' || uiState.tagged !== 'any' || speedFitActive(speedFitState());
 }
 
 // --- Grouping list view (collections / playlists / categories) ----------
@@ -1659,6 +1759,19 @@ document.addEventListener('keydown', (e) => {
   }
 });
 
+// Device speed's percent (2026-12-10): a whole number 0-100, as the desktop's.
+{
+  const pct = document.getElementById('speedFitPercent');
+  if (pct) {
+    pct.addEventListener('change', () => {
+      uiState.speedPercent = clampPercent(pct.value);
+      pct.value = String(uiState.speedPercent);
+      syncControlsUI();
+      renderListIfActive();
+    });
+  }
+}
+
 // Filter sheet radios — wire them generically by `data-filter` so we
 // don't have to hand-roll per-control listeners. New filter groups can
 // be added in HTML alone.
@@ -1677,6 +1790,10 @@ for (const group of document.querySelectorAll('.sheet__options')) {
       uiState.sort = `${field}:${uiState.sortDirs[field] || DEFAULT_SORT_DIRS[field] || 'asc'}`;
     } else {
       uiState[key] = input.value;
+    }
+    if (key === 'speedDevice') onSpeedDeviceChanged();
+    if (key === 'tagged' && uiState.tagged !== 'any' && !remoteTags) {
+      loadRemoteTags().then(() => rerenderCurrent()).catch(() => { /* no tags: none match */ });
     }
     saveFilterState();
     syncControlsUI();
@@ -1920,7 +2037,7 @@ function closeSheet(sheetEl) {
 // Labels and aria-labels through t(), from filter-chips.js (FT-063): they
 // were English literals here, in every language.
 function renderFilterChips() {
-  const chips = chipModel(uiState, t, { tagLabel: tagChipLabel });
+  const chips = chipModel(uiState, t, { tagLabel: tagChipLabel, deviceLabel: speedDeviceLabel });
   filterChipsEl.replaceChildren();
   filterChipsEl.hidden = chips.length === 0;
   for (const c of chips) {
@@ -1943,6 +2060,7 @@ function renderFilterChips() {
         uiState[c.key] = FILTER_DEFAULTS[c.key];
         saveFilterState();
       }
+      if (c.key === 'speedDevice') syncSpeedFitUI();
       syncControlsUI();
       renderListIfActive();
     });
@@ -1952,7 +2070,7 @@ function renderFilterChips() {
 
 function updateFiltersBadge() {
   let active = 0;
-  for (const key of ['tab', 'vr']) {
+  for (const key of ['tab', 'vr', 'type', 'post', 'tagged', 'speedDevice']) {
     if (uiState[key] && uiState[key] !== FILTER_DEFAULTS[key]) active++;
   }
   // Each picked tag is a chip, and counts (as on the desktop).
@@ -2250,6 +2368,7 @@ function syncControlsUI() {
       : uiState[key] === input.value;
   }
   syncSortSheet();
+  syncSpeedFitUI();
   // Search input
   if (searchInput.value !== uiState.search) searchInput.value = uiState.search;
   searchClear.hidden = !uiState.search;
@@ -2560,7 +2679,12 @@ async function renderPlayer(id) {
   // markers, A-B loop, gap skip, mute, fullscreen. Skipped entirely in
   // native mode: the point of the fallback is that nothing of ours sits
   // between the finger and the video element.
-  if (!nativeControls) buildPlayerControls(videoWrap, videoEl, video);
+  // An audio file: the desktop's visualiser over the black box, and the screen kept on while it plays (2026-12-15,
+  // audio-tile.js). With the browser's own controls, only the screen is kept on (an overlay would hide them).
+  const audioCtl = isAudioName(video.path || video.name)
+    ? attachAudioTile(videoWrap, videoEl, { overlay: !nativeControls })
+    : null;
+  if (!nativeControls) buildPlayerControls(videoWrap, videoEl, video, { audioCtl });
 
   // Mode toggle. Lives in the player view because that is where someone is
   // standing when they decide the player is not working for them.
@@ -3402,7 +3526,9 @@ function buildPlayerControls(videoWrap, videoEl, video, opts = {}) {
   const flatBtn = buildFlatViewButton(videoWrap, videoEl, video);
   // Subtitles (#268): hidden until the video has a track.
   const ccBtn = buildSubtitleButton(videoEl);
-  btnRow.append(playBtn, muteBtn, spacer, ...(flatBtn ? [flatBtn] : []), ccBtn, fsBtn);
+  // An audio file's visualiser style (audio-tile.js): hidden where only the spiral can move.
+  const vizBtn = opts.audioCtl?.tile ? buildAudioVizButton(opts.audioCtl) : null;
+  btnRow.append(playBtn, muteBtn, spacer, ...(flatBtn ? [flatBtn] : []), ...(vizBtn ? [vizBtn] : []), ccBtn, fsBtn);
 
   bar.append(seekRow, btnRow);
   overlay.appendChild(bar);

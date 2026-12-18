@@ -871,3 +871,15 @@ html[data-theme="light"] .modal-panel--video-options {
 /* Organise ▸ Favourite / Disabled (zaikechi #381). */
 .video-options__mark { flex-shrink: 0; color: var(--text-secondary); }
 .video-options__mark--fav { color: var(--accent); }
+
+/* A tagging queue (Xai, 2026-12-10): where you are, Previous / Next, above the sections. */
+.video-options__queue {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 0 0 10px;
+  margin-bottom: 10px;
+  border-bottom: 1px solid var(--border-color, #3a3a4e);
+}
+.video-options__queue-where { flex: 1; font-size: 12px; color: var(--text-secondary); }
+.video-options__queue .modal-btn:disabled { opacity: 0.5; cursor: not-allowed; }

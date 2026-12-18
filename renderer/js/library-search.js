@@ -408,11 +408,19 @@ export function computeSpeedStats(actions) {
  * data and offers neither sort.
  *
  * @param {VideoEntry[]} videos — list to sort (not mutated)
- * @param {'name'|'filePath'|'dateAdded'|'playCount'|'duration'|'avgSpeed'|'maxSpeed'|'hasFunscript'|'stashRating'|'stashLastPlayed'} sortBy — sort criterion
+ * @param {'name'|'filePath'|'dateAdded'|'addedAt'|'updatedAt'|'playCount'|'duration'|'avgSpeed'|'maxSpeed'|'hasFunscript'|'stashRating'|'stashLastPlayed'} sortBy — sort criterion
  * @param {'asc'|'desc'} [order='asc'] — sort direction
  * @param {{stash?: Map<string, {rating100?: number|null, lastPlayedMs?: number|null}>, playCounts?: Object<string, {count: number}>}} [options]
  * @returns {VideoEntry[]} sorted copy
  */
+/** A video's `addedAt` / `updatedAt`, else its file date (`dateAdded`), else 0 (library-times.js timeKey). */
+function recordedOrFileTime(video, field) {
+  const own = Number(video?.[field]);
+  if (Number.isFinite(own) && own > 0) return own;
+  const file = Number(video?.dateAdded);
+  return Number.isFinite(file) && file > 0 ? file : 0;
+}
+
 export function sortVideos(videos, sortBy, order = 'asc', options = {}) {
   if (!videos || videos.length === 0) return [];
 
@@ -446,6 +454,17 @@ export function sortVideos(videos, sortBy, order = 'asc', options = {}) {
       // (stat failed) default to 0 → sort to the "oldest" end.
       sorted.sort((a, b) => dir * ((a.dateAdded || 0) - (b.dateAdded || 0)));
       break;
+
+    case 'addedAt':
+    case 'updatedAt': {
+      // Added to library (first seen) / Last updated (Xai; Dave 2026-12-10;
+      // renderer/js/library-times.js): the recorded time, else the file's
+      // date, else 0. Equal times go A-Z by name in both directions. The
+      // phone's copy (backend/web-remote/library-search.js) has the same case.
+      const keys = new Map(sorted.map((v) => [v, recordedOrFileTime(v, sortBy)]));
+      sorted.sort((a, b) => dir * (keys.get(a) - keys.get(b)) || compareVideoNames(a, b));
+      break;
+    }
 
     case 'filePath': {
       // The whole path, folders first, numbers in order (Xai, 2026-12-04).

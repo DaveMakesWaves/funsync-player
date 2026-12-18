@@ -52,8 +52,12 @@ const TCODE_UI_AXES = [
 ];
 
 export class ConnectionPanel {
-  constructor({ handyManager, buttplugManager, buttplugSync, tcodeManager, tcodeSync, autoblowManager, autoblowSync, vrBridge, settings, onResyncComplete, onButtplugResync, onHandyCutoffChanged, onHandyInvertChanged, audienceBridge, getVideoSyncOffset, onVideoSyncOffsetChange, onTCodeGoHome }) {
+  constructor({ handyManager, buttplugManager, buttplugSync, tcodeManager, tcodeSync, autoblowManager, autoblowSync, vrBridge, settings, onResyncComplete, onButtplugResync, onHandyCutoffChanged, onHandyInvertChanged, audienceBridge, getVideoSyncOffset, onVideoSyncOffsetChange, onTCodeGoHome, estimAudio, getEstimNow }) {
     this._onTCodeGoHome = typeof onTCodeGoHome === 'function' ? onTCodeGoHome : null;
+    // E-stim audio (lr_x3, 2026-12-11): the engine and the loaded video's e-stim file, for the E-stim tab.
+    this.estimAudio = estimAudio || null;
+    this.getEstimNow = typeof getEstimNow === 'function' ? getEstimNow : null;
+    this._estimPanel = null;
     this.handy = handyManager;
     this.buttplug = buttplugManager || null;
     this.buttplugSync = buttplugSync || null;
@@ -122,6 +126,18 @@ export class ConnectionPanel {
     this._setTabLedState('buttplug', 'disconnected');
     this._setTabLedState('tcode', 'disconnected');
     this._setTabLedState('autoblow', 'disconnected');
+    this._setTabLedState('estim', 'disconnected');
+    if (this.estimAudio) {
+      this._offEstim = this.estimAudio.onEvent(() => this._updateEstimLed());
+      this._updateEstimLed();
+    }
+  }
+
+  /** The E-stim tab's LED follows the engine, mounted or not. */
+  _updateEstimLed() {
+    const st = this.estimAudio?.status || 'off';
+    const map = { ready: 'connected', checking: 'connecting', missing: 'error', error: 'error' };
+    this._setTabLedState('estim', map[st] || 'disconnected');
   }
 
   _createPanel() {
@@ -153,6 +169,10 @@ export class ConnectionPanel {
         <button class="connection-panel__tab" role="tab" id="connection-panel__tab-btn-autoblow" aria-selected="false" aria-controls="tab-autoblow" data-tab="autoblow" tabindex="-1">
           <span class="connection-panel__tab-led" data-tab-led="autoblow" aria-hidden="true"></span>
           <span class="connection-panel__tab-label">Autoblow</span>
+        </button>
+        <button class="connection-panel__tab" role="tab" id="connection-panel__tab-btn-estim" aria-selected="false" aria-controls="tab-estim" data-tab="estim" tabindex="-1">
+          <span class="connection-panel__tab-led" data-tab-led="estim" aria-hidden="true"></span>
+          <span class="connection-panel__tab-label" data-i18n="connection.estim.tab">${_esc(t('connection.estim.tab'))}</span>
         </button>
         <button class="connection-panel__tab" role="tab" id="connection-panel__tab-btn-audience" aria-selected="false" aria-controls="tab-audience" data-tab="audience" tabindex="-1">
           <span class="connection-panel__tab-led" data-tab-led="audience" aria-hidden="true"></span>
@@ -504,6 +524,28 @@ export class ConnectionPanel {
           <span id="ab-offset-value" class="connection-panel__setting-value" style="min-width:40px;text-align:right">0ms</span>
         </div>
 
+        <!-- Stroke range (rescale; es.bucktooth035, EroScripts #514 / #516):
+             the whole script squashed into min..max, timings kept. The
+             other devices have it (Handy Stroke Range, Buttplug Min / Max,
+             T-Code axis ranges); the Autoblow plays an uploaded script, so
+             it is baked into the upload before the output limits (app.js
+             _autoblowUploadContent) — applies on the next video load. -->
+        <label class="connection-panel__section-label" style="margin-top:10px" data-i18n="connection.autoblow.strokeRange">${_esc(t('connection.autoblow.strokeRange'))}</label>
+        <div class="connection-panel__device-safety">
+          <span class="connection-panel__tcode-range-label" data-i18n="connection.autoblow.rangeMin">${_esc(t('connection.autoblow.rangeMin'))}</span>
+          <input type="range" id="ab-range-min-slider" min="0" max="99" value="0"
+                 class="connection-panel__safety-slider"
+                 data-i18n-aria-label="connection.autoblow.rangeMinAria"
+                 aria-label="${_esc(t('connection.autoblow.rangeMinAria'))}">
+          <span class="connection-panel__tcode-range-label" data-i18n="connection.autoblow.rangeMax">${_esc(t('connection.autoblow.rangeMax'))}</span>
+          <input type="range" id="ab-range-max-slider" min="1" max="100" value="100"
+                 class="connection-panel__safety-slider"
+                 data-i18n-aria-label="connection.autoblow.rangeMaxAria"
+                 aria-label="${_esc(t('connection.autoblow.rangeMaxAria'))}">
+          <span class="connection-panel__safety-value" id="ab-range-val">0-100%</span>
+        </div>
+        <div class="connection-panel__setting-hint" data-i18n="connection.autoblow.rangeHint">${_esc(t('connection.autoblow.rangeHint'))}</div>
+
         <!-- Output limits (cutoff): hard floor/ceiling clamp. Autoblow is a
              cloud device, so this bakes into the uploaded script — applies
              on the next video load / variant switch. -->
@@ -531,6 +573,11 @@ export class ConnectionPanel {
            All viewer management lives in the pop-out window. -->
       <div class="connection-panel__tab-content" id="tab-audience" role="tabpanel" aria-labelledby="connection-panel__tab-btn-audience" hidden>
         <div id="audience-panel-mount"></div>
+      </div>
+
+      <!-- E-stim audio (lr_x3, 2026-12-11): estim-audio-panel.js, mounted on first show. -->
+      <div class="connection-panel__tab-content" id="tab-estim" role="tabpanel" aria-labelledby="connection-panel__tab-btn-estim" hidden>
+        <div id="estim-panel-mount"></div>
       </div>
 
       <div class="connection-panel__tab-content" id="tab-sync" role="tabpanel" aria-labelledby="connection-panel__tab-btn-sync" hidden>
@@ -990,6 +1037,7 @@ export class ConnectionPanel {
         if (this.autoblowManager?.connected) this.autoblowManager.syncOffset(v);
       });
 
+      this._initAutoblowRange();
       this._initAutoblowCutoff();
 
       // A failed connect reports only here (FT-060). An upload that fails
@@ -1518,6 +1566,41 @@ export class ConnectionPanel {
   }
 
   /**
+   * Wire the Autoblow stroke-range sliders (#514 / #516). Persists to
+   * `autoblow.range` ({min,max}, or null at 0-100 so an absent key means "no
+   * rescale"); read at upload time by app.js `_autoblowRangeFromSettings`,
+   * so it applies on the next video load, like the output limits below.
+   */
+  _initAutoblowRange() {
+    const minS = this._panel.querySelector('#ab-range-min-slider');
+    const maxS = this._panel.querySelector('#ab-range-max-slider');
+    const readout = this._panel.querySelector('#ab-range-val');
+    if (!minS || !maxS || !readout) return;
+
+    const saved = this.settings.get('autoblow.range');
+    const ok = saved && Number.isFinite(saved.min) && Number.isFinite(saved.max) && saved.min < saved.max;
+    const sMin = ok ? saved.min : 0;
+    const sMax = ok ? saved.max : 100;
+    minS.value = String(sMin);
+    maxS.value = String(sMax);
+    readout.textContent = `${sMin}-${sMax}%`;
+
+    const commit = () => {
+      let mn = parseInt(minS.value, 10);
+      let mx = parseInt(maxS.value, 10);
+      if (mn >= mx) {  // prevent a collapsed window
+        if (document.activeElement === minS) { mn = mx - 1; minS.value = String(mn); }
+        else { mx = mn + 1; maxS.value = String(mx); }
+      }
+      readout.textContent = `${mn}-${mx}%`;
+      if (mn === 0 && mx === 100) this.settings.set('autoblow.range', null);
+      else this.settings.set('autoblow.range', { min: mn, max: mx });
+    };
+    minS.addEventListener('input', commit);
+    maxS.addEventListener('input', commit);
+  }
+
+  /**
    * Wire the Autoblow output-limits (cutoff) sliders. Persists to
    * `autoblow.cutoff`; read at upload time by app.js `_cutoffFromSettings`,
    * so it applies on the next video load / variant switch (Autoblow is a
@@ -1588,7 +1671,7 @@ export class ConnectionPanel {
     }
     const labels = {
       handy: 'Handy', buttplug: 'Buttplug.io',
-      tcode: 'TCode', autoblow: 'Autoblow',
+      tcode: 'TCode', autoblow: 'Autoblow', estim: t('connection.estim.tab'),
     };
     const stateMap = {
       connected: t('connection.status.connected'),
@@ -1625,9 +1708,29 @@ export class ConnectionPanel {
     this._panel.querySelector('#tab-autoblow').hidden = tabId !== 'autoblow';
     const audienceTab = this._panel.querySelector('#tab-audience');
     if (audienceTab) audienceTab.hidden = tabId !== 'audience';
+    const estimTab = this._panel.querySelector('#tab-estim');
+    if (estimTab) estimTab.hidden = tabId !== 'estim';
     this._panel.querySelector('#tab-sync').hidden = tabId !== 'sync';
     if (tabId === 'sync') this._refreshSyncTab();
     if (tabId === 'audience') this._ensureAudiencePanelMounted();
+    if (tabId === 'estim') this._ensureEstimPanelMounted();
+  }
+
+  /** Mount the E-stim tab once; later shows list the outputs again (one may have been plugged in). */
+  _ensureEstimPanelMounted() {
+    if (this._estimPanel) { this._estimPanel.refreshOutputs(); return; }
+    const mountSlot = this._panel.querySelector('#estim-panel-mount');
+    if (!mountSlot || !this.estimAudio) return;
+    Promise.all([import('./estim-audio-panel.js'), import('./modal.js')]).then(([{ EstimAudioPanel }, { Modal }]) => {
+      if (this._estimPanel) return;
+      this._estimPanel = new EstimAudioPanel({
+        element: mountSlot,
+        engine: this.estimAudio,
+        settings: this.settings,
+        getNow: () => this.getEstimNow?.() || { hasVideo: false, file: null },
+        confirm: (title, body, opts) => Modal.confirm(title, body, opts),
+      });
+    }).catch((err) => console.warn('[Estim] the E-stim tab could not load:', err?.message || err));
   }
 
   /**
@@ -2775,6 +2878,9 @@ export class ConnectionPanel {
       this.tcodeSync.setAxisRange(tcode, min, max);
       this.tcodeSync.setAxisInverted(tcode, inverted);
       this.tcodeSync.setAxisCutoff(tcode, cutMin, cutMax);
+      // Per-axis Scale and curve (pallokala2 #508); absent = as before.
+      this.tcodeSync.setAxisScale?.(tcode, Number.isFinite(cfg.scale) ? cfg.scale : null);
+      this.tcodeSync.setAxisCurve?.(tcode, cfg.curve || null);
       // Generated motion is opt-in per axis; absent config means "scripted",
       // which setAxisMotion(null) clears back to.
       this.tcodeSync.setAxisMotion(tcode, cfg.motion || null);
@@ -3015,6 +3121,72 @@ export class ConnectionPanel {
       cutoffRow.appendChild(cMaxSlider);
       cutoffRow.appendChild(cReadout);
       row.appendChild(cutoffRow);
+
+      // Per-axis curve and Scale (pallokala2, forum #508; 2026-12-10).
+      // Curve: how this axis moves between keyframes; "Straight" (the
+      // default) is as before. Scale: a position axis's motion bigger or
+      // smaller around the middle, 0-400 %; the limits above still apply.
+      const curveRow = document.createElement('div');
+      curveRow.className = 'connection-panel__device-safety connection-panel__tcode-curve-row';
+      const curveLabel = document.createElement('span');
+      curveLabel.className = 'connection-panel__tcode-range-label';
+      curveLabel.textContent = t('connection.tcode.curve');
+      const curveSelect = document.createElement('select');
+      curveSelect.className = 'connection-panel__device-select connection-panel__tcode-curve';
+      curveSelect.setAttribute('aria-label', t('connection.tcode.curveAria', { axis: label }));
+      for (const [value, key] of [['linear', 'connection.tcode.curveLinear'], ['pchip', 'connection.tcode.curvePchip'],
+        ['makima', 'connection.tcode.curveMakima'], ['step', 'connection.tcode.curveStep']]) {
+        const o = document.createElement('option');
+        o.value = value;
+        o.textContent = t(key);
+        curveSelect.appendChild(o);
+      }
+      curveSelect.value = ['pchip', 'makima', 'step'].includes(cfg.curve) ? cfg.curve : 'linear';
+      if (!enabled) curveSelect.disabled = true;
+      curveSelect.addEventListener('change', () => {
+        this.tcodeSync?.setAxisCurve?.(tcode, curveSelect.value);
+        this._saveTCodeAxis(tcode, { curve: curveSelect.value === 'linear' ? null : curveSelect.value });
+      });
+      curveRow.appendChild(curveLabel);
+      curveRow.appendChild(curveSelect);
+      row.appendChild(curveRow);
+
+      let scaleSlider = null;
+      if (type !== 'vibrate') {
+        const scaleRow = document.createElement('div');
+        scaleRow.className = 'connection-panel__device-safety connection-panel__tcode-scale-row';
+        const scaleLabel = document.createElement('span');
+        scaleLabel.className = 'connection-panel__tcode-range-label';
+        scaleLabel.textContent = t('connection.tcode.scale');
+        scaleSlider = document.createElement('input');
+        scaleSlider.type = 'range';
+        scaleSlider.min = '0';
+        scaleSlider.max = '400';
+        scaleSlider.step = '5';
+        const scale0 = Number.isFinite(cfg.scale) ? Math.max(0, Math.min(400, Math.round(cfg.scale))) : 100;
+        scaleSlider.value = String(scale0);
+        scaleSlider.className = 'connection-panel__safety-slider';
+        scaleSlider.setAttribute('aria-label', t('connection.tcode.scaleAria', { axis: label }));
+        scaleSlider.title = t('connection.tcode.scaleHint');
+        if (!enabled) scaleSlider.disabled = true;
+        const scaleReadout = document.createElement('span');
+        scaleReadout.className = 'connection-panel__safety-value';
+        scaleReadout.textContent = `${scale0}%`;
+        scaleSlider.addEventListener('input', () => {
+          const v = parseInt(scaleSlider.value, 10);
+          scaleReadout.textContent = `${v}%`;
+          this.tcodeSync?.setAxisScale?.(tcode, v);
+          this._saveTCodeAxis(tcode, { scale: v === 100 ? null : v });
+        });
+        scaleRow.appendChild(scaleLabel);
+        scaleRow.appendChild(scaleSlider);
+        scaleRow.appendChild(scaleReadout);
+        row.appendChild(scaleRow);
+      }
+      toggle.addEventListener('change', () => {
+        curveSelect.disabled = !toggle.checked;
+        if (scaleSlider) scaleSlider.disabled = !toggle.checked;
+      });
 
       // Generated motion (dio_likes_jojo, EroScripts #306) — drive an axis
       // that has no script of its own. Companion axes only: L0 is the clock

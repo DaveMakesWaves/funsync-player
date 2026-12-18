@@ -1,0 +1,96 @@
+/* The shared right-click menu (editor-context-menu.js): the editor's timeline
+   and lanes, the undo history, and the player's audio visualiser (2026-12-15).
+   Moved here from editor.css, which styles html / body and so cannot be loaded
+   in the player pop-out. Linked right before editor.css, so the cascade is as
+   it was (editor-tools.css and editor-gamepad.css still come after). */
+.editor-context-menu {
+  z-index: 1500;
+  min-width: 200px;
+  max-width: 320px;
+  padding: 4px;
+  background: var(--surface-card);
+  color: var(--text-primary);
+  border: 1px solid var(--border-strong);
+  border-radius: 6px;
+  box-shadow: var(--shadow-modal);
+  font-family: var(--font-family);
+  font-size: 13px;
+  /* Never taller than the window: the New axis list (10 axes) is 456 px, the
+     pop-out's window can be 400 (fit-on-screen pass, 2026-11-24). The
+     placement (editor-context-menu.js) then keeps it on screen. */
+  max-height: calc(100vh - 8px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  box-sizing: border-box;
+}
+
+.editor-context-menu__item {
+  display: block;
+  width: 100%;
+  min-height: 32px;
+  padding: 6px 10px;
+  border: none;
+  border-radius: 4px;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.editor-context-menu__item:hover,
+.editor-context-menu__item:focus {
+  background: var(--surface-overlay-strong);
+  outline: none;
+}
+
+.editor-context-menu__item:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+
+.editor-context-menu__item[aria-disabled="true"] {
+  color: var(--text-secondary);
+  cursor: default;
+}
+
+.editor-context-menu__hint {
+  padding: 0 10px 6px;
+  font-size: 11px;
+  color: var(--text-secondary);
+}
+
+/* A section title in an editor menu ({ heading } items: the Export menu's
+   "This script" / "Every axis", the History menu's "Saved versions";
+   2026-11-25). As the simulator menu's headings; a rule above all but the first. */
+.editor-context-menu__heading {
+  padding: 6px 10px 2px;
+  font-size: 11px;
+  color: var(--text-muted);
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+.editor-context-menu__heading:not(:first-child) {
+  margin-top: 4px;
+  border-top: 1px solid var(--border-subtle);
+  padding-top: 8px;
+}
+
+/* One of a set of choices (`checked` items, role menuitemradio: the audio
+   visualiser's styles, 2026-12-15): room for a tick on the left, the current
+   choice ticked in the accent. */
+.editor-context-menu__item[role="menuitemradio"] {
+  position: relative;
+  padding-left: 30px;
+}
+.editor-context-menu__item[role="menuitemradio"][aria-checked="true"]::before {
+  content: '';
+  position: absolute;
+  left: 11px;
+  top: 50%;
+  width: 9px;
+  height: 5px;
+  border-left: 2px solid var(--accent);
+  border-bottom: 2px solid var(--accent);
+  transform: translateY(-70%) rotate(-45deg);
+}

@@ -46,7 +46,8 @@ function build(axes = {}) {
   const selects = row.querySelectorAll('select');
   const el = {
     row,
-    motion: selects[0],
+    // The Generated motion select (its own options; a row also has the Curve select since 2026-12-10).
+    motion: [...selects].find((sel) => sel.querySelector('option[value="random"]')),
     blend: row.querySelector('.connection-panel__motion-blend'),
     blendRow: row.querySelector('.connection-panel__motion-blend-row'),
     // Depth: the first slider of the shaping row (the one with the travel-half select).

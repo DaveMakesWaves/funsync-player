@@ -21,7 +21,7 @@
 // One menu at a time: opening one closes the other. Opening the menu that is
 // already open (its opener pressed again) closes it.
 
-import { roomAround } from './scroll-room.js';
+import { roomAround, scrollBoxOf } from './scroll-room.js';
 
 let current = null; // { el, opener, key, off }
 
@@ -97,8 +97,11 @@ export function openRowMenu({ opener, host, items, label = '', key = null, class
 
   opener.setAttribute('aria-expanded', 'true');
   host.appendChild(menu);
-  placeMenu(menu, host);
-  current = { el: menu, opener, key, off: () => document.removeEventListener('mousedown', onDown, true) };
+  const unplace = placeMenu(menu, host);
+  current = {
+    el: menu, opener, key,
+    off: () => { document.removeEventListener('mousedown', onDown, true); unplace(); },
+  };
   buttons[0].focus();
   return true;
 }
@@ -110,10 +113,40 @@ export function openRowMenu({ opener, host, items, label = '', key = null, class
  * gap (the tag manager, 2026-12-04).
  */
 function placeMenu(menu, host) {
+  const none = () => {};
   const room = roomAround(host);
-  if (!room) return;
+  if (!room) return none;
   const need = menu.getBoundingClientRect().height + 4;
-  if (room.below < need && room.above >= need) menu.classList.add('row-menu--up');
+  if (room.below >= need) return none;
+  if (room.above >= need) {
+    menu.classList.add('row-menu--up');
+    return none;
+  }
+  // Room on neither side inside the scrolling box (a middle row of a short
+  // list: the test run of 2026-12-18, T6, "Group…" and "Remove from all"
+  // cut off under the list's edge): the menu leaves the box and is placed
+  // against the window, down if it fits there, else up. It is fixed, so a
+  // scroll of the box would leave it behind: a scroll closes it.
+  const box = scrollBoxOf(host);
+  if (!box) return none;
+  const r = host.getBoundingClientRect();
+  const winH = window.innerHeight;
+  const down = winH - r.bottom >= need || r.top < need;
+  menu.classList.add('row-menu--fixed');
+  menu.style.position = 'fixed';
+  menu.style.right = `${Math.max(0, window.innerWidth - r.right)}px`;
+  menu.style.left = 'auto';
+  if (down) {
+    menu.style.top = `${r.bottom + 4}px`;
+    menu.style.bottom = 'auto';
+  } else {
+    menu.classList.add('row-menu--up');
+    menu.style.top = 'auto';
+    menu.style.bottom = `${winH - r.top + 4}px`;
+  }
+  const onScroll = () => closeRowMenu({ focus: false });
+  box.addEventListener('scroll', onScroll, { passive: true });
+  return () => box.removeEventListener('scroll', onScroll);
 }
 
 /**

@@ -147,6 +147,10 @@ export class ProgressBar {
   setVideoSource(src) {
     this._destroyThumbVideo();
     this._clearStrip();
+    // No source, no frames: the hover card keeps its time and the script's
+    // preview without an empty grey box above them (a script played as a
+    // video over silence, forum #523). The next source brings it back.
+    if (this.tooltipThumbnail) this.tooltipThumbnail.hidden = !src;
 
     if (!src) return;
     // The strip reads a local file only: a stream would be downloaded again

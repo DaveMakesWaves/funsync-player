@@ -741,7 +741,8 @@ async def test_heresphere_tags(client):
     data = response.json()
 
     tag_names = [t["name"] for t in data["tags"]]
-    assert any(t.startswith("Studio:") for t in tag_names)
+    assert any(t.startswith("Source:") for t in tag_names)
+    assert not any(t.startswith("Studio:") for t in tag_names)   # no studio tag on it (T8)
     assert "Feature:Is scripted" in tag_names
 
 
@@ -907,7 +908,8 @@ async def test_scan_tags_carry_studio_script_category_and_playlist(client, scan_
     zulu = {t["name"] for t in by_title["zulu"]["tags"]}
     alfa = {t["name"] for t in by_title["alfa"]["tags"]}
 
-    assert "Studio:Videos" in zulu
+    assert "Source:Videos" in zulu
+    assert "Studio:Videos" not in zulu
     assert "Feature:Is scripted" in zulu
     assert "Feature:Is scripted" not in alfa      # no funscript
     assert "Playlist:Evening" in zulu

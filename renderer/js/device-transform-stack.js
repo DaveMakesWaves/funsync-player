@@ -367,3 +367,58 @@ export function clampRawScriptContent(rawContent, cutoff) {
   };
   return JSON.stringify(clamped);
 }
+
+/**
+ * Rescale raw funscript JSON into a {min,max} window for a cloud upload
+ * (the Autoblow; es.bucktooth035, EroScripts #514 / #516, 2026-12-10).
+ * `applyRange` on every action: the timings are kept and the whole 0-100
+ * stroke is squashed into the window (0 lands on `min`, 100 on `max`),
+ * where the output limits (`clampRawScriptContent`) cut it off instead.
+ * The per-tick devices already do this live (Buttplug Min / Max, T-Code
+ * axis limits); a cloud device plays the uploaded script on its own clock,
+ * so the rescale is baked in, like the clamp. Positions are rounded: a
+ * funscript's positions are whole numbers.
+ *
+ * Returns the original string on a no-op (0/100, degenerate, unreadable,
+ * no actions), as `clampRawScriptContent` does.
+ *
+ * @param {string} rawContent — funscript JSON
+ * @param {{min:number, max:number}|null} range
+ * @returns {string}
+ */
+export function rescaleRawScriptContent(rawContent, range) {
+  if (typeof rawContent !== 'string' || rawContent.length === 0) return rawContent;
+  if (!range || !Number.isFinite(range.min) || !Number.isFinite(range.max)) return rawContent;
+  const min = Math.max(0, Math.min(100, range.min));
+  const max = Math.max(0, Math.min(100, range.max));
+  if (min === 0 && max === 100) return rawContent;  // no-op at defaults
+  if (min >= max) return rawContent;                // degenerate, refuse
+  let parsed;
+  try {
+    parsed = JSON.parse(rawContent);
+  } catch {
+    return rawContent;
+  }
+  if (!parsed || !Array.isArray(parsed.actions) || parsed.actions.length === 0) {
+    return rawContent;
+  }
+  return JSON.stringify({
+    ...parsed,
+    actions: parsed.actions.map((a) => {
+      if (!a || typeof a.pos !== 'number') return a;
+      return { ...a, pos: Math.round(applyRange(a.pos, { min, max })) };
+    }),
+  });
+}
+
+/**
+ * A cloud device's range, then its output limits: the per-tick stack's
+ * order ([3] applyRange, then [4] applyCutoff), so a floor still holds on
+ * the rescaled script.
+ * @param {string} rawContent
+ * @param {{range?: {min:number,max:number}|null, cutoff?: {min:number,max:number}|null}} [limits]
+ * @returns {string}
+ */
+export function limitRawScriptContent(rawContent, { range = null, cutoff = null } = {}) {
+  return clampRawScriptContent(rescaleRawScriptContent(rawContent, range ?? null), cutoff ?? null);
+}

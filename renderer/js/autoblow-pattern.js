@@ -13,8 +13,9 @@
 //     would then loop too unless every release cleared it);
 //   - an ending plays once and its last position is carried on
 //     (holdFinisherEnd);
-//   - the Autoblow's output limit is baked in (clampRawScriptContent), as
-//     for its video uploads. The Autoblow has no invert.
+//   - the Autoblow's range and output limit are baked in
+//     (limitRawScriptContent: rescale, then clamp), as for its video
+//     uploads. The Autoblow has no invert.
 //
 // PARKED (xander4367's log, 2026-12-04: each upload at a press took 3 to
 // 4.3 s, and the Autoblow stands still while one lands): when the video's
@@ -32,19 +33,20 @@
 // waits for the release (AutoblowSync.uploadScript).
 
 import { tileFinisherContent, holdFinisherEnd } from './orgasm-handy-engage.js';
-import { clampRawScriptContent } from './device-transform-stack.js';
+import { limitRawScriptContent } from './device-transform-stack.js';
 
 /**
  * What the Autoblow is sent for a pattern: tiled (or, for an ending, its
- * end held), then clamped to the Autoblow's output limit.
+ * end held), then squashed into the Autoblow's range and clamped to its
+ * output limit.
  * @param {string} rawContent — the pattern's funscript JSON
- * @param {{once?: boolean, cutoff?: {min: number, max: number}|null}} [opts]
+ * @param {{once?: boolean, cutoff?: {min: number, max: number}|null, range?: {min: number, max: number}|null}} [opts]
  * @returns {string}
  */
-export function autoblowPatternContent(rawContent, { once = false, cutoff = null } = {}) {
-  return clampRawScriptContent(
+export function autoblowPatternContent(rawContent, { once = false, cutoff = null, range = null } = {}) {
+  return limitRawScriptContent(
     once === true ? holdFinisherEnd(rawContent) : tileFinisherContent(rawContent),
-    cutoff ?? null,
+    { range: range ?? null, cutoff: cutoff ?? null },
   );
 }
 
@@ -61,6 +63,7 @@ export function autoblowPatternContent(rawContent, { once = false, cutoff = null
  * @param {object} deps.autoblowManager — needs { syncStart }
  * @param {string} deps.content — the pattern's funscript JSON
  * @param {{min: number, max: number}|null} [deps.cutoff]
+ * @param {{min: number, max: number}|null} [deps.range] — the Autoblow's range (rescale)
  * @param {boolean} [deps.once] — an ending: plays once, holds its end
  * @param {() => boolean} deps.isCurrent — false once this hold was released
  * @param {string} [deps.logTag] — 'OrgasmSwitch', 'EdgeHold' or 'PatternTest'
@@ -69,7 +72,7 @@ export function autoblowPatternContent(rawContent, { once = false, cutoff = null
  * @returns {Promise<'playing'|'stale'|'failed'|'error'>}
  */
 export async function engageAutoblowPattern({
-  autoblowSync, autoblowManager, content, cutoff = null, once = false, isCurrent, logTag = 'OrgasmSwitch',
+  autoblowSync, autoblowManager, content, cutoff = null, range = null, once = false, isCurrent, logTag = 'OrgasmSwitch',
   slot = null, token = null,
 }) {
   try {
@@ -80,7 +83,7 @@ export async function engageAutoblowPattern({
       console.log(`[${logTag}] Autoblow playing the parked ${once ? 'ending' : 'pattern'} (no upload)`);
       return 'playing';
     }
-    const ok = await autoblowSync.uploadPattern(autoblowPatternContent(content, { once, cutoff }));
+    const ok = await autoblowSync.uploadPattern(autoblowPatternContent(content, { once, cutoff, range }));
     if (!isCurrent()) return 'stale';   // released during the upload
     if (!ok) {
       console.warn(`[${logTag}] Autoblow: the pattern upload failed`);

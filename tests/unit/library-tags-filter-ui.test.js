@@ -429,15 +429,16 @@ describe('the Tags part of the Filters', () => {
 });
 
 describe('the Filters: dropdowns as the EroScripts tab has them (the v0.12.0 design review)', () => {
-  it('one grid of labelled dropdowns, each marked while it filters; Match status, VR', async () => {
+  it('one grid of labelled dropdowns, each marked while it filters; Match status, VR, Type', async () => {
     await boot({ tab: 'all' });
     openFilters();
     const grid = pop().querySelector('.library__filters-grid');
     expect(grid).toBe(pop().firstElementChild);
     const visible = [...grid.querySelectorAll(':scope > .library__filter')].filter((f) => !f.hidden).map((f) => f.dataset.filter);
-    expect(visible).toEqual(['tab', 'vr', 'post', 'tagged', 'device']);
+    // Type (videos or audio, Dave 2026-12-15) sits right after VR.
+    expect(visible).toEqual(['tab', 'vr', 'type', 'post', 'tagged', 'device']);
     expect([...grid.querySelectorAll(':scope > .library__filter:not([hidden]) .es-tool__label')].map((l) => l.textContent))
-      .toEqual(['Match status', 'VR', 'EroScripts post', 'Tagged', 'Device speed']);
+      .toEqual(['Match status', 'VR', 'Type', 'EroScripts post', 'Tagged', 'Device speed']);
     expect(optionsOf('tab').map((o) => o[1])).toEqual(['All', 'Matched', 'Unmatched', 'Scripts']);
     expect(selectOf('tab').classList.contains('es-tool__select--set')).toBe(false);
     choose('tab', 'matched');
@@ -445,6 +446,13 @@ describe('the Filters: dropdowns as the EroScripts tab has them (the v0.12.0 des
     expect(selectOf('tab').classList.contains('es-tool__select--set')).toBe(true);
     choose('vr', 'vr');
     expect(chipKeys()).toEqual(['tab', 'vr']);
+    expect(selectOf('type').classList.contains('es-tool__select--set')).toBe(false);
+    choose('type', 'audio');
+    expect(chipKeys()).toEqual(['tab', 'vr', 'type']);
+    expect(selectOf('type').classList.contains('es-tool__select--set')).toBe(true);
+    chip('type').click();
+    expect(selectOf('type').value).toBe('all');
+    expect(selectOf('type').classList.contains('es-tool__select--set')).toBe(false);
     chip('vr').click();
     expect(selectOf('vr').value).toBe('all');
     chip('tab').click();

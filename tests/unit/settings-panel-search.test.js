@@ -83,14 +83,15 @@ describe('the map: every section where _railAreas says, in its order', () => {
   it('the old 20-row Playback section is three: Player, Smoothing & range (Device motion), Timeline & heatmap (Appearance)', async () => {
     await open();
     const in_ = (sec, id) => !!$(`#${sec} #${id}`);
-    for (const id of ['sp-autoplay-on-open', 'sp-open-fullscreen', 'sp-remember-speed', 'sp-mini-player']) expect(in_('sp-sec-playback', id), id).toBe(true);
+    for (const id of ['sp-autoplay-on-open', 'sp-open-fullscreen', 'sp-scripts-in-player', 'sp-remember-speed', 'sp-mini-player']) expect(in_('sp-sec-playback', id), id).toBe(true);
     for (const id of ['sp-smoothing', 'sp-speed-limit', 'sp-range-extender', 'sp-range-live-preview']) expect(in_('sp-sec-motion', id), id).toBe(true);
     for (const id of ['sp-inline-viz-placement', 'sp-inline-tl-window', 'sp-inline-viz-opacity', 'sp-hm-playhead', 'sp-device-sim-opacity']) expect(in_('sp-sec-overlay', id), id).toBe(true);
     expect($('#settings-tabpanel-motion #sp-sec-motion')).not.toBeNull();
     expect($('#settings-tabpanel-appearance #sp-sec-overlay')).not.toBeNull();
     // Player reads how a video opens first.
     const order = $$('#sp-sec-playback .settings-panel__field input').map((i) => i.id);
-    expect(order).toEqual(['sp-autoplay-on-open', 'sp-open-fullscreen', 'sp-remember-speed', 'sp-mini-player']);
+    // Scripts with no video in the player (forum #523): how one opens, after fullscreen.
+    expect(order).toEqual(['sp-autoplay-on-open', 'sp-open-fullscreen', 'sp-scripts-in-player', 'sp-remember-speed', 'sp-mini-player']);
   });
 
   it('wiring still reaches a moved section: the speed limit (built in Playback, shown in Device motion) saves', async () => {

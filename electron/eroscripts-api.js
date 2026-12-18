@@ -184,7 +184,7 @@ function attachmentAnchors(html) {
     if (!hrefMatch) continue;
     const href = decodeEntities(hrefMatch[1]).trim();
     if (!href || href.startsWith('upload://') || href.startsWith('#')) continue;
-    const url = /^https?:\/\//i.test(href) ? href : (href.startsWith('/') ? `${BASE_URL}${href}` : null);
+    const url = forumAbsoluteUrl(href);
     if (!url) continue;
     const text = decodeEntities(stripTags(m[2])).trim();
     const classed = /\bclass="[^"]*\battachment\b[^"]*"/i.test(m[1]);
@@ -287,10 +287,8 @@ function latestTopicsToResults(data) {
     if (t.category_id !== 14 && t.category_id !== 15) continue;
     const op = (t.posters || []).find((p) => /original poster/i.test(p.description || '')) || (t.posters || [])[0];
     const user = op ? users.get(op.user_id) : null;
-    let avatar = user?.avatar_template ? user.avatar_template.replace('{size}', '90') : null;
-    if (avatar && !avatar.startsWith('http')) avatar = `${BASE_URL}${avatar}`;
-    let thumbnail = t.image_url || null;
-    if (thumbnail && !thumbnail.startsWith('http')) thumbnail = `${BASE_URL}${thumbnail}`;
+    const avatar = user?.avatar_template ? forumAbsoluteUrl(user.avatar_template.replace('{size}', '90')) : null;
+    const thumbnail = forumAbsoluteUrl(t.image_url);
     out.push({
       id: t.id,
       title: t.title || `#${t.id}`,
@@ -333,6 +331,46 @@ function isEroScriptsUrl(url) {
   if (u.protocol !== 'https:') return false;
   const host = u.hostname.toLowerCase();
   return host === 'eroscripts.com' || host.endsWith('.eroscripts.com');
+}
+
+/**
+ * Where the forum keeps its uploads besides its own hosts: since its move
+ * (December 2026, forum #518) new pictures and attachments live in an S3
+ * bucket. Images from here are the forum's own, so the post reader shows them
+ * without asking; the session cookie still never goes here (`_headers` sends
+ * it to eroscripts.com hosts only). The renderer keeps the same list in
+ * renderer/js/eroscripts-post.js, and index.html's CSP img-src names it.
+ */
+const FORUM_UPLOAD_HOSTS = Object.freeze(['discourse.s3.eu-central-lz-sof-a.cloud.ovh.net']);
+
+/** Is `url` an https address on the forum's upload store (FORUM_UPLOAD_HOSTS)? */
+function isForumUploadUrl(url) {
+  if (typeof url !== 'string' || !url) return false;
+  let u;
+  try { u = new URL(url); } catch { return false; }
+  return u.protocol === 'https:' && FORUM_UPLOAD_HOSTS.includes(u.hostname.toLowerCase());
+}
+
+/**
+ * An address the forum sent, made absolute: `//host/x` gets https: (every
+ * `image_url` and `thumbnails[]` url has come this way since the forum's move,
+ * December 2026; glued onto the forum's origin it was a 404, so every row of
+ * the EroScripts tab showed the poster's avatar instead, forum #518), `/x`
+ * gets the forum's origin, an http(s) address is kept. Anything else is null.
+ * @param {unknown} raw
+ * @returns {string|null}
+ */
+function forumAbsoluteUrl(raw) {
+  if (typeof raw !== 'string') return null;
+  const s = raw.trim();
+  if (!s) return null;
+  let url;
+  if (s.startsWith('//')) url = `https:${s}`;
+  else if (s.startsWith('/')) url = `${BASE_URL}${s}`;
+  else if (/^https?:\/\//i.test(s)) url = s;
+  else return null;
+  try { new URL(url); } catch { return null; }
+  return url;
 }
 
 /**
@@ -881,14 +919,9 @@ class EroScriptsAPI {
           // topic endpoint, so every search result came back with a null
           // thumbnail and the panel paid for a second request per row to
           // fetch one. Prefer an entry near the rendered size.
-          let thumbnail = pickThumbnail(t.thumbnails) || t.image_url || null;
-          if (thumbnail && !thumbnail.startsWith('http')) thumbnail = `${BASE_URL}${thumbnail}`;
+          const thumbnail = forumAbsoluteUrl(pickThumbnail(t.thumbnails) || t.image_url);
 
-          let avatar = post?.avatar_template || null;
-          if (avatar) {
-            avatar = avatar.replace('{size}', '90');
-            if (!avatar.startsWith('http')) avatar = `${BASE_URL}${avatar}`;
-          }
+          const avatar = post?.avatar_template ? forumAbsoluteUrl(post.avatar_template.replace('{size}', '90')) : null;
 
           return {
             id: t.id, title: t.title, slug: t.slug,
@@ -933,7 +966,7 @@ class EroScriptsAPI {
               thumbnail = imgMatch[1];
             }
           }
-          if (thumbnail && !thumbnail.startsWith('http')) thumbnail = `${BASE_URL}${thumbnail}`;
+          thumbnail = forumAbsoluteUrl(thumbnail);
 
           // This branch runs only when `data.topics` is empty, so `rawTopic`
           // is always undefined here and `rawTopic?.tags` alone always gave
@@ -945,11 +978,7 @@ class EroScriptsAPI {
           );
 
           // Build avatar URL from template
-          let avatar = post.avatar_template || null;
-          if (avatar) {
-            avatar = avatar.replace('{size}', '90');
-            if (!avatar.startsWith('http')) avatar = `${BASE_URL}${avatar}`;
-          }
+          const avatar = post.avatar_template ? forumAbsoluteUrl(post.avatar_template.replace('{size}', '90')) : null;
 
           topics.push({
             id: post.topic_id,
@@ -1094,11 +1123,10 @@ class EroScriptsAPI {
           if (lookupResp.ok) {
             const resolved = await lookupResp.json();
             for (const item of resolved) {
-              if (item.url && (item.url.endsWith('.funscript') || item.url.endsWith('.zip'))) {
-                attachments.push({
-                  name: item.url.split('/').pop(),
-                  url: item.url.startsWith('http') ? item.url : `${BASE_URL}${item.url}`,
-                });
+              // The lookup answers `//host/x` since the forum's move (#518).
+              const url = forumAbsoluteUrl(item?.url);
+              if (url && (url.endsWith('.funscript') || url.endsWith('.zip'))) {
+                attachments.push({ name: url.split('/').pop(), url });
               }
             }
           }
@@ -1318,11 +1346,7 @@ class EroScriptsAPI {
 
       const html = data.post_stream?.posts?.[0]?.cooked || '';
       const imgMatch = html.match(/<img[^>]+src="([^"]+\.(jpg|jpeg|png|gif|webp)(\?[^"]*)?)"/i);
-      if (imgMatch) {
-        let url = imgMatch[1];
-        if (!url.startsWith('http')) url = `${BASE_URL}${url}`;
-        return url;
-      }
+      if (imgMatch) return forumAbsoluteUrl(decodeEntities(imgMatch[1]));
       return null;
     } catch {
       return null;
@@ -1395,7 +1419,8 @@ class EroScriptsAPI {
     let u;
     try { u = new URL(url); } catch { return { error: 'invalid url' }; }
     if (u.protocol !== 'https:') return { error: 'not https' };
-    const forum = isEroScriptsUrl(url);
+    // The forum's upload store counts as the forum (it gets no cookie).
+    const forum = isEroScriptsUrl(url) || isForumUploadUrl(url);
     if (!forum && !external) return { error: 'not on the forum', notForum: true };
     try {
       // _headers sends the session only to the forum's hosts: never to another's.
@@ -1637,4 +1662,5 @@ module.exports = {
   parseTopicMeta, parseRetryAfter, eroscriptsUserAgent, EROSCRIPTS_USER_AGENT: USER_AGENT, MAX_RETRY_AFTER_S,
   classifySessionAnswer, sessionAvatarUrl, SESSION_CHECK_TTL_MS, SESSION_RECHECK_MS, SESSION_CHECK_TIMEOUT_MS,
   TOPIC_META_TIMEOUT_MS, installForumUserAgent, FORUM_REQUEST_FILTER,
+  forumAbsoluteUrl, isForumUploadUrl, FORUM_UPLOAD_HOSTS,
 };

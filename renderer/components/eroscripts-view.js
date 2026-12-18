@@ -51,7 +51,7 @@ import {
   avoidTags, readDismissed, dismissTopic, readLeftOut, setLeftOut, readAllowed, setAllowed,
 } from '../js/eroscripts-suggest.js';
 import {
-  normalizeSort, sortParams, normalizeFilters, filterTags, matchesFilters, decorateQuery, tagRoom, MAX_HIDE_TAGS, anyFilterOrHide, passesHidden,
+  normalizeSort, sortParams, normalizeFilters, filterTags, requestTags, matchesFilters, decorateQuery, tagRoom, MAX_HIDE_TAGS, anyFilterOrHide, passesHidden, passesLatest,
   cardTags, libraryByTopic, LENGTH_TAGS, SORTS, VIDEO_FILTERS, DEVICE_FILTERS,
 } from '../js/eroscripts-browse.js';
 import {
@@ -487,6 +487,23 @@ export class EroScriptsView {
     this._tagFilter.el.classList.add('es-tool__tags');
     this._tagFilter.input.setAttribute('aria-label', t('eroscripts.tab.fTags.aria'));
     this._toolbar.querySelector('.es-view__tags-host').appendChild(this._tagFilter.el);
+    // All / Any (Xai 5a, 2026-12-10): how your tags combine, the Library's
+    // segmented control; shown once two or more are set.
+    this._tagMode = document.createElement('div');
+    this._tagMode.className = 'es-seg es-tool__tag-mode';
+    this._tagMode.setAttribute('role', 'radiogroup');
+    this._tagMode.setAttribute('aria-label', t('eroscripts.tab.fTags.matchAria'));
+    for (const value of ['all', 'any']) {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.className = 'es-seg__btn';
+      b.dataset.tagMode = value;
+      b.setAttribute('role', 'radio');
+      b.textContent = t(value === 'any' ? 'eroscripts.tab.fTags.matchAny' : 'eroscripts.tab.fTags.matchAll');
+      b.addEventListener('click', () => { if (this._filters().tagMode !== value) this._onToolChange('tagMode', value); });
+      this._tagMode.appendChild(b);
+    }
+    this._toolbar.querySelector('.es-view__tags-host').appendChild(this._tagMode);
     // Tags to hide (Dave, 2026-11-23: "no results with for example pmv or animation").
     this._hideFilter = new TagInput({
       tags: this._filters().hide,
@@ -819,6 +836,16 @@ export class EroScriptsView {
       this._tagFilter.setTags(tags);
       this._tagFilter.setDisabled(!!feed);
       this._tagFilter.el.classList.toggle('es-tool__tags--set', tags.length > 0);
+    }
+    if (this._tagMode) {
+      const mode = feed ? 'all' : (f.tagMode || 'all');
+      this._tagMode.hidden = !!feed || f.tags.length < 2;
+      for (const b of this._tagMode.querySelectorAll('[data-tag-mode]')) {
+        const on = b.dataset.tagMode === mode;
+        b.classList.toggle('es-seg__btn--on', on);
+        b.setAttribute('aria-checked', String(on));
+        b.textContent = t(b.dataset.tagMode === 'any' ? 'eroscripts.tab.fTags.matchAny' : 'eroscripts.tab.fTags.matchAll');
+      }
     }
     if (this._hideFilter) {
       const label = this._toolbar.querySelector('.es-tool__label[data-k="hide"]');
@@ -1861,7 +1888,9 @@ export class EroScriptsView {
       if (this._viewMode() !== 'list') this._grid.append(...this._skeletons(10));
     }
     let answer = null;
-    const opts = { ...sortParams(this._sort()), tags: filterTags(this._filters()) };
+    // All / Any (Xai 5a): what the forum's list can be asked for (eroscripts-browse.js requestTags).
+    const rq = requestTags(this._filters());
+    const opts = { ...sortParams(this._sort()), tags: rq.tags, ...(rq.anyTags ? { anyTags: true } : {}) };
     try {
       if (feed?.suggested) {
         // Suggested: the newest posts with ANY of the library's taste tags;
@@ -1909,7 +1938,8 @@ export class EroScriptsView {
     // Hidden tags are left out here (the forum's list cannot leave several out);
     // a feed's page was checked above (inFeed). A page that is all hidden shows
     // nothing and the next one loads as the More button comes into view.
-    const keep = feed ? () => true : (r) => passesHidden(r, this._filters());
+    // Any beside a choice: your tags are checked here too (passesLatest).
+    const keep = feed ? () => true : (r) => passesLatest(r, this._filters());
     const fresh = (answer.results || []).filter((r) => r && !seen.has(r.id) && keep(r));
     st.results.push(...fresh);
     st.page += 1;
@@ -2435,7 +2465,10 @@ export class EroScriptsView {
         classified = r.body?.links || [];
       } catch { classified = []; }
     }
-    const links = all.map((l, i) => ({ ...l, ...(classified[i] || { kind: 'unsupported', host: '', supported: false }), url: l.url }));
+    // A tube site's preview clip or thumbnail (kind 'preview', e.g. a Pornhub
+    // GIF .webm) is not the post's video: left out of its links (2026-12-10).
+    const links = all.map((l, i) => ({ ...l, ...(classified[i] || { kind: 'unsupported', host: '', supported: false }), url: l.url }))
+      .filter((l) => l.kind !== 'preview');
     const built = buildScriptChoices(answer.attachments || [], answer.replyScripts || [], answer.creator || p.topic.creator, scriptChoices);
     const scripts = built.choices;
     Object.assign(p, {

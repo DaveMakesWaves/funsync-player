@@ -788,6 +788,21 @@ ipcMain.handle('get-backend-port', () => {
   return getBackendPort();
 });
 
+// Answers once the backend has started (startBackend always settles, within
+// its own timeout). For the renderer's few requests that go straight to the
+// backend at start-up (the library / groupings / tag registers, the phone
+// remote's observer socket): since Electron 45 a connection to 127.0.0.1
+// before uvicorn listens is refused AT ONCE, where Electron 41 waited out
+// Windows' loopback retry (about a second) and so landed when the backend came
+// up. Refused, those fell into their 2 s retry, and the start-up speed badges
+// came a poll (2 s) later (found 2026-12-08, the Electron 41 -> 45 update).
+ipcMain.handle('backend-ready', async () => {
+  if (_backendReadyPromise) {
+    try { await _backendReadyPromise; } catch { /* answer anyway: the requests retry */ }
+  }
+  return true;
+});
+
 // Backend health snapshot — used by the renderer banner on first paint
 // (the IPC `backend-status` event only fires on transitions, so a fresh
 // renderer needs to ask for the current state to know if it should
@@ -868,6 +883,21 @@ ipcMain.handle('open-log-folder', async () => {
   const t0 = Date.now();
   _reportLogRewrite(ensureLogFilesRedacted(_logFilePaths()), t0);
   const folderPath = path.dirname(logPath);
+  const err = await shell.openPath(folderPath);
+  return err ? { success: false, error: err, path: folderPath } : { success: true, path: folderPath };
+});
+
+// The folder the backend looks in for ffmpeg.exe / ffprobe.exe (forum #479: a
+// release shipped without them; the app says so and offers this folder). The
+// shipped layout is <install root>/ffmpeg (backend/services/ffmpeg.py
+// _find_binary); dev runs use the repo's ffmpeg/. Created if missing, so the
+// user has somewhere to put the two files; nothing in it is touched.
+ipcMain.handle('open-ffmpeg-folder', async () => {
+  const { shell } = require('electron');
+  const folderPath = app.isPackaged
+    ? path.join(path.dirname(process.execPath), 'ffmpeg')
+    : path.join(app.getAppPath(), 'ffmpeg');
+  try { fs.mkdirSync(folderPath, { recursive: true }); } catch { /* openPath says what failed */ }
   const err = await shell.openPath(folderPath);
   return err ? { success: false, error: err, path: folderPath } : { success: true, path: folderPath };
 });
@@ -1093,6 +1123,8 @@ ipcMain.handle('enumerate-folder-videos', async (_event, dirPath) => {
       if (dent.isDirectory()) continue;
       if (dent.isSymbolicLink()) continue;
       const name = dent.name;
+      // A macOS `._` metadata file is not a video (apple-double.js, PR #5).
+      if (require('./apple-double').isAppleDoubleName(name)) continue;
       const dotAt = name.lastIndexOf('.');
       if (dotAt < 0) continue;
       const ext = name.slice(dotAt).toLowerCase();
@@ -1108,6 +1140,21 @@ ipcMain.handle('enumerate-folder-videos', async (_event, dirPath) => {
   }
 });
 
+// Where each file dialog opens (dialog-folders.js): since Electron 43 a dialog
+// that names no folder opens in Downloads every time, and Windows no longer
+// brings back the last one. Each kind of dialog opens where it was last used.
+// Created on first use, so it reads userData after the portable override.
+// The handlers ask with `typeof dialogFolders` so a test that lifts one
+// without it gets the dialog exactly as before.
+let _dialogFoldersStore = null;
+function dialogFolders() {
+  if (!_dialogFoldersStore) {
+    const { createDialogFolders } = require('./dialog-folders');
+    _dialogFoldersStore = createDialogFolders({ dir: app.getPath('userData'), log });
+  }
+  return _dialogFoldersStore;
+}
+
 // Save a text payload to a user-chosen file. Used by the "Report a
 // problem" dialog for users who want to attach the report to an issue
 // manually (e.g. when logs exceed the GitHub URL budget). Returns
@@ -1115,15 +1162,17 @@ ipcMain.handle('enumerate-folder-videos', async (_event, dirPath) => {
 ipcMain.handle('save-text-file', async (_event, opts) => {
   const { defaultPath = 'report.txt', title = 'Save file', content = '' } = opts || {};
   try {
+    const folders = typeof dialogFolders === 'function' ? dialogFolders() : null;
     const result = await dialog.showSaveDialog(mainWindow, {
       title,
-      defaultPath,
+      defaultPath: folders ? await folders.savePath('report', defaultPath) : defaultPath,
       filters: [
         { name: 'Text', extensions: ['txt'] },
         { name: 'All files', extensions: ['*'] },
       ],
     });
     if (result.canceled || !result.filePath) return { cancelled: true };
+    folders?.remember('report', result.filePath);
     await fs.promises.writeFile(result.filePath, String(content), 'utf8');
     return { success: true, path: result.filePath };
   } catch (err) {
@@ -1429,6 +1478,8 @@ ipcMain.handle('migrate-local-storage', (_event, legacyData) => {
 // Video files get file:// paths (no content transfer needed).
 // Text files (funscript, subtitles) get their content read.
 ipcMain.handle('open-file-dialog', async () => {
+  const folders = typeof dialogFolders === 'function' ? dialogFolders() : null;
+  const defaultPath = await folders?.openPath('media');
   const result = await dialog.showOpenDialog(mainWindow, {
     properties: ['openFile', 'multiSelections'],
     filters: [
@@ -1437,9 +1488,11 @@ ipcMain.handle('open-file-dialog', async () => {
       { name: 'Subtitle Files', extensions: ['srt', 'vtt'] },
       { name: 'All Files', extensions: ['*'] },
     ],
+    ...(defaultPath ? { defaultPath } : {}),
   });
 
   if (result.canceled || result.filePaths.length === 0) return [];
+  folders?.remember('media', result.filePaths[0]);
 
   const TEXT_EXTS = ['.funscript', '.srt', '.vtt'];
   const files = [];
@@ -1850,10 +1903,14 @@ ipcMain.handle('get-stream-scripts-dir', async () => {
 // --- IPC Handlers: Library ---
 
 ipcMain.handle('select-directory', async () => {
+  const folders = typeof dialogFolders === 'function' ? dialogFolders() : null;
+  const defaultPath = await folders?.openPath('source');
   const result = await dialog.showOpenDialog(mainWindow, {
     properties: ['openDirectory'],
+    ...(defaultPath ? { defaultPath } : {}),
   });
   if (result.canceled || result.filePaths.length === 0) return null;
+  folders?.remember('source', result.filePaths[0]);
   return result.filePaths[0];
 });
 
@@ -1892,6 +1949,69 @@ ipcMain.handle('library:stat-videos', async (_event, paths) => {
   return stats;
 });
 
+// Likely pairs (pallokala2 #508; Dave 2026-12-10): "Rename script to match"
+// renames a .funscript to its video's name, IN ITS OWN FOLDER, so the scan
+// pairs them by name. Asked for per pair after a confirm, with Undo (the same
+// call the other way). Refused: anything but a .funscript, a new name with a
+// folder in it, a file outside the library's sources, and a name already
+// taken (never over another file).
+ipcMain.handle('rename-script-to-match', async (_event, scriptPath, newName) => {
+  if (typeof scriptPath !== 'string' || typeof newName !== 'string') return { ok: false, code: 'invalid' };
+  const isScript = (n) => /\.funscript$/i.test(n);
+  // A plain file name: no folder, no character Windows refuses, not too long.
+  if (!isScript(scriptPath) || !isScript(newName) || newName.length > 255
+      || /[<>:"/\\|?*\u0000-\u001f]/.test(newName) || newName.trim() !== newName || /^\.+$/.test(newName)) {
+    return { ok: false, code: 'invalid' };
+  }
+  const fold = (p) => {
+    let s = path.resolve(p).replace(/\\/g, '/');
+    if (process.platform === 'win32') s = s.toLowerCase();
+    return s;
+  };
+  const sources = (store.getSetting('library.sources') || []).filter((s) => s && s.enabled !== false && typeof s.path === 'string' && s.path);
+  const inLibrary = sources.some((s) => { const r = fold(s.path); const f = fold(scriptPath); return f.startsWith(r.endsWith('/') ? r : `${r}/`); });
+  if (!inLibrary) return { ok: false, code: 'outsideLibrary' };
+  const target = path.join(path.dirname(scriptPath), newName);
+  try {
+    const st = await fs.promises.stat(scriptPath);
+    if (!st.isFile()) return { ok: false, code: 'notFound' };
+  } catch {
+    return { ok: false, code: 'notFound' };
+  }
+  // Only a case change of the same file may land on an "existing" name.
+  const sameFile = fold(target) === fold(scriptPath);
+  if (sameFile && path.basename(target) === path.basename(scriptPath)) return { ok: false, code: 'same' };
+  if (!sameFile) {
+    try { await fs.promises.lstat(target); return { ok: false, code: 'exists' }; } catch (err) { if (err?.code !== 'ENOENT') return { ok: false, code: err?.code || 'failed' }; }
+  }
+  try {
+    await fs.promises.rename(scriptPath, target);
+  } catch (err) {
+    log.warn(`[Library] Renaming a script to match its video failed (${err?.code || 'error'})`);
+    return { ok: false, code: err?.code || 'failed' };
+  }
+  log.info('[Library] Renamed a script to match its video');
+  return { ok: true, path: target };
+});
+
+// When each video was first seen and last changed, and its scripts' newest
+// date (library-times.js: "Added to library" / "Last updated", 2026-12-10).
+// Created on first use so it reads userData after the portable-mode override.
+let libraryTimes = null;
+ipcMain.handle('library:times', async (_event, payload) => {
+  if (!libraryTimes) {
+    const { createLibraryTimes } = require('./library-times');
+    libraryTimes = createLibraryTimes({ dir: app.getPath('userData'), statFiles: statVideos, log });
+  }
+  const p = payload && typeof payload === 'object' ? payload : {};
+  return libraryTimes.note({
+    videos: Array.isArray(p.videos) ? p.videos : [],
+    configuredRoots: Array.isArray(p.configuredRoots) ? p.configuredRoots : [],
+    scannedRoots: Array.isArray(p.scannedRoots) ? p.scannedRoots : [],
+    full: p.full !== false,
+  });
+});
+
 // The library's last scan, for an instant paint at launch (library-snapshot.js).
 // Created on first use so it reads userData after the portable-mode override.
 let librarySnapshot = null;
@@ -1925,6 +2045,9 @@ ipcMain.handle('select-funscript', async (_event, opts) => {
   if (!defaultPath && opts?.startIn === 'downloads') {
     try { defaultPath = app.getPath('downloads'); } catch { defaultPath = undefined; }
   }
+  // Otherwise the folder a script was last picked from (dialog-folders.js).
+  const folders = typeof dialogFolders === 'function' ? dialogFolders() : null;
+  if (!defaultPath) defaultPath = await folders?.openPath('script');
   const result = await dialog.showOpenDialog(mainWindow, {
     properties: multiple ? ['openFile', 'multiSelections'] : ['openFile'],
     filters: [
@@ -1933,20 +2056,25 @@ ipcMain.handle('select-funscript', async (_event, opts) => {
     ...(defaultPath ? { defaultPath } : {}),
   });
   if (result.canceled || result.filePaths.length === 0) return null;
+  folders?.remember('script', result.filePaths[0]);
   if (multiple) return result.filePaths.map((p) => ({ name: path.basename(p), path: p }));
   const filePath = result.filePaths[0];
   return { name: path.basename(filePath), path: filePath };
 });
 
 ipcMain.handle('select-subtitle', async () => {
+  const folders = typeof dialogFolders === 'function' ? dialogFolders() : null;
+  const defaultPath = await folders?.openPath('subtitle');
   const result = await dialog.showOpenDialog(mainWindow, {
     properties: ['openFile'],
     filters: [
       { name: 'Subtitle Files', extensions: ['srt', 'vtt'] },
     ],
+    ...(defaultPath ? { defaultPath } : {}),
   });
   if (result.canceled || result.filePaths.length === 0) return null;
   const filePath = result.filePaths[0];
+  folders?.remember('subtitle', filePath);
   return { name: path.basename(filePath), path: filePath };
 });
 
@@ -1960,6 +2088,8 @@ ipcMain.handle('select-subtitle', async () => {
 const customThumbsDir = () => path.join(app.getPath('userData'), 'custom-thumbs');
 
 ipcMain.handle('select-thumbnail-image', async () => {
+  const folders = typeof dialogFolders === 'function' ? dialogFolders() : null;
+  const defaultPath = await folders?.openPath('image');
   const result = await dialog.showOpenDialog(mainWindow, {
     properties: ['openFile'],
     filters: [
@@ -1968,9 +2098,11 @@ ipcMain.handle('select-thumbnail-image', async () => {
       // Harmless on Windows (case-insensitive there).
       { name: 'Images', extensions: ['jpg', 'jpeg', 'png', 'webp', 'JPG', 'JPEG', 'PNG', 'WEBP'] },
     ],
+    ...(defaultPath ? { defaultPath } : {}),
   });
   if (result.canceled || result.filePaths.length === 0) return null;
   const filePath = result.filePaths[0];
+  folders?.remember('image', filePath);
   return { name: path.basename(filePath), path: filePath };
 });
 
@@ -2111,8 +2243,10 @@ const scriptBackups = require('./script-backups').createScriptBackups({
 
 // Save funscript to file
 ipcMain.handle('save-funscript', async (_event, content, suggestedName) => {
+  const folders = typeof dialogFolders === 'function' ? dialogFolders() : null;
+  const name = suggestedName || 'script.funscript';
   const result = await dialog.showSaveDialog(mainWindow, {
-    defaultPath: suggestedName || 'script.funscript',
+    defaultPath: folders ? await folders.savePath('script-save', name) : name,
     filters: [
       { name: 'Funscript Files', extensions: ['funscript'] },
     ],
@@ -2121,6 +2255,7 @@ ipcMain.handle('save-funscript', async (_event, content, suggestedName) => {
     properties: ['showOverwriteConfirmation'],
   });
   if (result.canceled || !result.filePath) return null;
+  folders?.remember('script-save', result.filePath);
   // A file the user agreed to replace: its version is kept first (work list
   // 3.1). Never throws; a failed backup only logs a warning.
   await scriptBackups.backupBeforeWrite(result.filePath, content);
@@ -2147,14 +2282,17 @@ ipcMain.handle('pick-download-save-path', async (_event, suggestedName) => {
     ? suggestedName.split(/[\\/]/).pop()
     : 'script.funscript';
   const ext = /\.zip$/i.test(name) ? 'zip' : 'funscript';
+  const folders = typeof dialogFolders === 'function' ? dialogFolders() : null;
+  const fileName = name || 'script.funscript';
   const result = await dialog.showSaveDialog(mainWindow, {
-    defaultPath: name || 'script.funscript',
+    defaultPath: folders ? await folders.savePath('script-save', fileName) : fileName,
     filters: [ext === 'zip'
       ? { name: 'Zip archive', extensions: ['zip'] }
       : { name: 'Funscript Files', extensions: ['funscript'] }],
     properties: ['showOverwriteConfirmation'],
   });
   if (result.canceled || !result.filePath) return null;
+  folders?.remember('script-save', result.filePath);
   // GTK does not add the filter's extension to a typed name; a download keeps
   // its type (the download IPC accepts only .funscript / .zip paths). The
   // path as the OS spells it (R4-11): `shell.trashItem` rejects a
@@ -2291,13 +2429,15 @@ ipcMain.handle('convert-funscript', async (_event, funscriptContent) => {
 ipcMain.handle('export-data', async (_event, opts = {}) => {
   const { exportData } = require('./data-export');
 
+  const folders = typeof dialogFolders === 'function' ? dialogFolders() : null;
   const result = await dialog.showSaveDialog(mainWindow, {
     title: 'Export FunSync Backup',
-    defaultPath: 'funsync-backup.zip',
+    defaultPath: folders ? await folders.savePath('backup', 'funsync-backup.zip') : 'funsync-backup.zip',
     filters: [{ name: 'FunSync Backup', extensions: ['zip'] }],
   });
 
   if (result.canceled || !result.filePath) return { success: false, error: 'Cancelled' };
+  folders?.remember('backup', result.filePath);
 
   const configData = store.getAll();
   // customThumbsDir: uploaded poster images ride along in the zip (V59).
@@ -2313,13 +2453,17 @@ ipcMain.handle('export-data', async (_event, opts = {}) => {
 ipcMain.handle('import-data', async () => {
   const { applyImport } = require('./data-export');
 
+  const folders = typeof dialogFolders === 'function' ? dialogFolders() : null;
+  const defaultPath = await folders?.openPath('backup');
   const result = await dialog.showOpenDialog(mainWindow, {
     title: 'Import FunSync Backup',
     filters: [{ name: 'FunSync Backup', extensions: ['zip'] }],
     properties: ['openFile'],
+    ...(defaultPath ? { defaultPath } : {}),
   });
 
   if (result.canceled || result.filePaths.length === 0) return { success: false, error: 'Cancelled' };
+  folders?.remember('backup', result.filePaths[0]);
 
   // The import ends in a relaunch (app.exit, which skips before-quit):
   // unsaved editor edits are asked about first; Cancel imports nothing

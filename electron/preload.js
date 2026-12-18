@@ -7,6 +7,8 @@ contextBridge.exposeInMainWorld('funsync', {
   // Node's `process.platform`: 'win32' | 'linux' | 'darwin' | 'freebsd' | …
   platform: process.platform,
   getBackendPort: () => ipcRenderer.invoke('get-backend-port'),
+  // Resolves once the backend has started (main's startBackend settled).
+  backendReady: () => ipcRenderer.invoke('backend-ready'),
 
   // Global hotkeys (Eroto #316). `setGlobalShortcuts` returns a per-action
   // {ok} so the settings UI can tell the user which binding another
@@ -146,6 +148,12 @@ contextBridge.exposeInMainWorld('funsync', {
   // Each path's { dateAdded, size }, in order: the library's scan skips them
   // and fills them in after showing the list (library-scan.js statVideos).
   statVideos: (paths) => ipcRenderer.invoke('library:stat-videos', paths),
+  // When each video was first seen and last changed, and its scripts' newest
+  // date (electron/library-times.js; Added to library / Last updated).
+  libraryTimes: (payload) => ipcRenderer.invoke('library:times', payload),
+  // Likely pairs (pallokala2 #508): rename a .funscript to its video's name in
+  // its own folder; main refuses anything else (and never overwrites).
+  renameScriptToMatch: (scriptPath, newName) => ipcRenderer.invoke('rename-script-to-match', scriptPath, newName),
   // The last full library scan, painted at launch while the real scan runs
   // (electron/library-snapshot.js). Display-only on the renderer side.
   librarySnapshot: {
@@ -264,6 +272,9 @@ contextBridge.exposeInMainWorld('funsync', {
   collectDiagnostics: (rendererState) => ipcRenderer.invoke('collect-diagnostics', rendererState),
   saveFile: (opts) => ipcRenderer.invoke('save-text-file', opts),
   openLogFolder: () => ipcRenderer.invoke('open-log-folder'),
+  // Where ffmpeg.exe / ffprobe.exe belong (forum #479): opened from the
+  // "ffmpeg is missing" warning.
+  openFfmpegFolder: () => ipcRenderer.invoke('open-ffmpeg-folder'),
   // Non-recursive listing of video files in a directory. Used by the
   // VR Format panel's "Apply to all videos in this folder" button.
   enumerateFolderVideos: (dirPath) => ipcRenderer.invoke('enumerate-folder-videos', dirPath),

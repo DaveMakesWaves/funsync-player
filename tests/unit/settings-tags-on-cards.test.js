@@ -235,3 +235,45 @@ describe('the Resume videos opened from the library field', () => {
     expect(src).toMatch(/'player\.resumeFromLibrary':\s*'off'/);
   });
 });
+
+// Playback > Player "Play scripts without a video in the player" (powerkool,
+// forum #523). Read by app.js at each play (script-in-player.test.js); here,
+// the row and the store.
+describe('the Play scripts without a video in the player field', () => {
+  function scriptsBox(settings) {
+    const tab = new SettingsPanel({ settings })._buildPlaybackTab();
+    document.body.appendChild(tab);
+    return tab.querySelector('#sp-scripts-in-player');
+  }
+
+  it('fresh install: off, labelled, with its hint, in Playback > Player right after Open in fullscreen', async () => {
+    const box = scriptsBox(await boot(null));
+    expect(box.type).toBe('checkbox');
+    expect(box.checked).toBe(false);
+    expect(box.closest('#sp-sec-playback')).not.toBeNull();
+    expect(document.querySelector('label[for="sp-scripts-in-player"]').textContent).toBe(EN.settingsPanel.playback.scriptsInPlayerLabel);
+    expect(document.getElementById(box.getAttribute('aria-describedby')).textContent).toBe(EN.settingsPanel.playback.scriptsInPlayerHint);
+    const fields = [...document.querySelectorAll('#sp-sec-playback > .settings-panel__field')];
+    const at = fields.indexOf(box.closest('.settings-panel__field'));
+    expect(fields[at - 1].querySelector('#sp-open-fullscreen')).not.toBeNull();
+  });
+
+  it('a tick is saved through to the store; a stored one shows', async () => {
+    const settings = await boot(null);
+    const box = scriptsBox(settings);
+    box.checked = true;
+    box.dispatchEvent(new Event('change'));
+    expect(store.getSetting('player.scriptsInPlayer')).toBe(true);
+    box.checked = false;
+    box.dispatchEvent(new Event('change'));
+    expect(store.getSetting('player.scriptsInPlayer')).toBe(false);
+    document.body.innerHTML = '';
+    expect(scriptsBox(await boot({ settings: { player: { scriptsInPlayer: true } } })).checked).toBe(true);
+  });
+
+  it('the store default is off, and the settings-panel fallback constant agrees', () => {
+    expect(store.DEFAULTS.settings.player.scriptsInPlayer).toBe(false);
+    const src = fs.readFileSync('renderer/components/settings-panel.js', 'utf8');
+    expect(src).toMatch(/'player\.scriptsInPlayer':\s*false/);
+  });
+});

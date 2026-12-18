@@ -55,6 +55,10 @@ export function normalizeFilters(value) {
   };
   const fixed = fixedTags(f);
   f.tags = cleanTags(v.tags, fixed).slice(0, Math.max(0, MAX_FILTER_TAGS - fixed.length));
+  // How your own tags combine (Xai 5a, 2026-12-10): 'all' (every one, as
+  // before) or 'any' (one will do). Video / Length / Device are always required.
+  // Kept only when it is 'any', so a default filter is stored as before.
+  if (v.tagMode === 'any') f.tagMode = 'any';
   // Hidden tags never clash with a wanted one (a wanted tag wins).
   f.hide = cleanTags(v.hide, [...fixed, ...f.tags]).slice(0, MAX_HIDE_TAGS);
   return f;
@@ -93,7 +97,28 @@ export function matchesFilters(topic, filters) {
   if (!Array.isArray(topic?.tags)) return true;
   const have = new Set(topic.tags.map((t) => String(t).toLowerCase()));
   if (f.hide.some((t) => have.has(t))) return false;
+  // Any: the choices still all, your own tags one of them.
+  if (f.tagMode === 'any' && f.tags.length > 1) {
+    return fixedTags(f).every((t) => have.has(t)) && f.tags.some((t) => have.has(t));
+  }
   return want.every((t) => have.has(t));
+}
+
+/**
+ * The tags to ask the forum's lists for (main's latest()): every filter tag,
+ * all required; with Any and none of the choices set, your own tags with
+ * `anyTags` (the forum's "any of these"); with Any beside a choice, the
+ * choices only (your tags are then checked on the results: the forum cannot
+ * mix "all of these" with "any of those").
+ * @returns {{tags: string[], anyTags: boolean}}
+ */
+export function requestTags(filters) {
+  const f = normalizeFilters(filters);
+  const fixed = fixedTags(f);
+  if (f.tagMode === 'any' && f.tags.length > 1) {
+    return fixed.length ? { tags: fixed, anyTags: false } : { tags: f.tags.slice(), anyTags: true };
+  }
+  return { tags: [...fixed, ...f.tags], anyTags: false };
 }
 
 /** Any filter at all, hidden tags included (the empty note's words). */
@@ -117,7 +142,10 @@ export function decorateQuery(query, { price = 'all', sort = 'newest', filters =
   const s = normalizeSort(sort);
   if (s !== 'newest' && s !== 'latest') parts.push('order:likes');
   const tags = filterTags(filters);
-  if (tags.length) parts.push(`tags:${tags[0]}`);
+  const f = normalizeFilters(filters);
+  // Any with none of the choices: the forum's own "any of these" (tags:a,b).
+  if (f.tagMode === 'any' && f.tags.length > 1 && fixedTags(f).length === 0) parts.push(`tags:${f.tags.join(',')}`);
+  else if (tags.length) parts.push(`tags:${tags[0]}`);
   return parts.join(' ');
 }
 
@@ -159,6 +187,18 @@ export function libraryByTopic(scriptTags) {
  * the forum has already applied the wanted tags there (re-checking them
  * here could drop a thread the forum matched by a tag synonym).
  */
+/**
+ * Does a thread from the forum's list pass what the list could not be asked
+ * for: hidden tags always; your own tags too when Any sits beside a Video /
+ * Length / Device choice (requestTags then asks for the choices only).
+ */
+export function passesLatest(topic, filters) {
+  if (!passesHidden(topic, filters)) return false;
+  const f = normalizeFilters(filters);
+  if (f.tagMode === 'any' && f.tags.length > 1 && fixedTags(f).length > 0) return matchesFilters(topic, f);
+  return true;
+}
+
 export function passesHidden(topic, filters) {
   const hide = normalizeFilters(filters).hide;
   if (!hide.length || !Array.isArray(topic?.tags)) return true;

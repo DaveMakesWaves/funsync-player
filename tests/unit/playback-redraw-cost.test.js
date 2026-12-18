@@ -28,7 +28,8 @@ describe('gpuSwitches', () => {
     expect(gpuSwitches('win32', { smoothOverlays: true })).toEqual([['disable-direct-composition']]);
   });
   it('Linux: VA-API by default, software decode when hwVideoDecode is false, never the Windows switch', () => {
-    const vaapi = [['enable-features', 'VaapiVideoDecoder,VaapiIgnoreDriverChecks']];
+    // VaapiVideoDecoder is gone from Chromium (146 / 156): only the driver-check switch is set.
+    const vaapi = [['enable-features', 'VaapiIgnoreDriverChecks']];
     expect(gpuSwitches('linux', undefined)).toEqual(vaapi);
     expect(gpuSwitches('linux', { smoothOverlays: true })).toEqual(vaapi);
     expect(gpuSwitches('linux', { hwVideoDecode: false })).toEqual([['disable-accelerated-video-decode']]);

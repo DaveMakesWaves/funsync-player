@@ -3191,3 +3191,39 @@ html.backend-banner-shown body > .modal-overlay > .modal-panel {
   line-height: 18px;
   text-align: center;
 }
+
+/* Likely pairs (pallokala2 #508, 2026-12-10): an unpaired video and the
+   script that probably belongs to it, a row each; Pair checked / Rename. */
+.likely-pairs-panel { width: min(760px, 92vw); }
+.likely-pairs__status { padding: 18px 4px; color: var(--text-secondary); font-size: 13px; }
+.likely-pairs__intro { margin: 0 0 10px; font-size: 13px; color: var(--text-secondary); }
+.likely-pairs__list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  max-height: 52vh;
+  overflow-y: auto;
+  overflow-x: hidden;
+  border: 1px solid var(--border-color, #3a3a4e);
+  border-radius: 8px;
+}
+.likely-pairs__item {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto auto;
+  align-items: center;
+  gap: 12px;
+  padding: 8px 10px;
+}
+.likely-pairs__item + .likely-pairs__item { border-top: 1px solid var(--border-color, #3a3a4e); }
+.likely-pairs__pick { display: flex; align-items: center; gap: 10px; min-width: 0; cursor: pointer; }
+.likely-pairs__check { flex-shrink: 0; }
+.likely-pairs__names { display: flex; flex-direction: column; min-width: 0; }
+.likely-pairs__video,
+.likely-pairs__script { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.likely-pairs__video { font-size: 13px; color: var(--text-primary); }
+.likely-pairs__script { font-size: 12px; color: var(--text-secondary); }
+.likely-pairs__script::before { content: '↳ '; opacity: 0.6; }
+.likely-pairs__why { font-size: 11px; color: var(--text-secondary); white-space: nowrap; }
+.likely-pairs__side { font-size: 12px; color: var(--text-secondary); white-space: nowrap; }
+.likely-pairs__rename { font-size: 12px; padding: 4px 10px; }
+.likely-pairs .modal-btn:disabled { opacity: 0.5; cursor: not-allowed; }

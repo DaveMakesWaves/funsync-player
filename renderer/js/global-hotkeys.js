@@ -10,7 +10,8 @@
 
 /** The actions main.js registers (electron/global-shortcuts.js). */
 // stopAll (2026-11-23): Stop all, DESIGN.md §2.15; unbound by default like the rest.
-export const GLOBAL_HOTKEY_ACTIONS = ['playPause', 'orgasm', 'edge', 'stopAll'];
+// strokeTop / strokeBottom (pallokala2 #508, 2026-12-10): glide the stroke there; unbound by default.
+export const GLOBAL_HOTKEY_ACTIONS = ['playPause', 'orgasm', 'edge', 'stopAll', 'strokeTop', 'strokeBottom'];
 
 // KeyboardEvent.code → accelerator key, for keys that are not a plain
 // letter, digit or F-key. Anything absent here has no accelerator form and

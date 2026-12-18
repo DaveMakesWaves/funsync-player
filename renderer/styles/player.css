@@ -465,12 +465,15 @@ html, body {
   justify-content: center;
   pointer-events: none;
 }
+/* The card fills the whole player (Dave 2026-12-15: "can we make the
+   visualiser card fullscreen please"); it was a 560 px 16:9 card in the
+   middle of the black. Main player, mini player and pop-out. */
 .player__audio-tile .library__thumb-novideo {
   position: relative;
-  width: min(560px, 70%);
-  height: auto;
-  aspect-ratio: 16 / 9;
-  border-radius: 12px;
+  width: 100%;
+  height: 100%;
+  aspect-ratio: auto;
+  border-radius: 0;
 }
 .player__audio-tile .library__thumb-novideo-title {
   font-size: clamp(13px, 2vw, 22px);
@@ -487,15 +490,79 @@ html, body {
 .player-container--mini .player__audio-tile .library__thumb-novideo-logo {
   height: 40px;
 }
+/* The visualiser in place of the logo (2026-12-10, audio-visualiser.js):
+   the bars are drawn in the theme's --accent on the tile's own background. */
+.player__audio-tile .library__thumb-novideo-viz {
+  display: block;
+  flex: 0 0 auto;
+  width: 88%;
+  /* a third of the player's height on the full-player card */
+  height: clamp(56px, 34vh, 360px);
+}
+.player-container--mini .player__audio-tile .library__thumb-novideo-viz {
+  height: 44px;
+}
+/* The hypnosis spiral (right-click > Hypnosis spiral, 2026-12-15): it fills
+   the whole card, the card's own background between its bands, and the
+   title sits at the foot on a flat band of that background so it stays
+   readable over the turning spiral (no glow). The title is positioned so it
+   paints above the canvas; the "Audio" chip already is. */
+.player__audio-tile .library__thumb-novideo--spiral {
+  justify-content: flex-end;
+  /* the tile's 6 % padding is a share of the PLAYER's width (77 px in a
+     1280 px window), which left the title a third of the way up; on the
+     full-player card the title clears the controls bar instead */
+  padding-bottom: 104px;
+}
+.player-container--mini .player__audio-tile .library__thumb-novideo--spiral {
+  padding-bottom: 6px;
+}
+.player__audio-tile .library__thumb-novideo--spiral .library__thumb-novideo-viz,
+.player-container--mini .player__audio-tile .library__thumb-novideo--spiral .library__thumb-novideo-viz {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+}
+.player__audio-tile .library__thumb-novideo--spiral .library__thumb-novideo-title {
+  position: relative;
+  max-width: 88%;
+  padding: 4px 14px;
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--novideo-bg) 90%, transparent);
+  color: var(--text-primary);
+}
+/* The "Audio" chip sits below the top bar (back, title, buttons), which
+   covers the card's top edge now the card fills the player. */
 .player__audio-tile .library__thumb-novideo-mark {
-  top: 12px;
-  left: 12px;
+  top: 64px;
+  left: 16px;
   padding: 2px 10px;
   font-size: 13px;
   line-height: 20px;
 }
-.player-container--mini .player__audio-tile .library__thumb-novideo {
-  width: 86%;
+.player-container--mini .player__audio-tile .library__thumb-novideo-mark {
+  top: 8px;
+  left: 8px;
+}
+/* The "Audio" chip and the title fade out with the player's own UI when the
+   mouse rests (Dave 2026-12-15: "the audio badge and titile shoudl dissapear
+   with the rest of the ui on mouse non movement"): the same class and timing
+   as the top bar and the controls (video-player.js puts `controls-visible`
+   on the container; paused, it stays). Main player, mini player, pop-out.
+   They keep their space, so nothing below them moves. */
+.player__audio-tile .library__thumb-novideo-mark,
+.player__audio-tile .library__thumb-novideo-title {
+  opacity: 0;
+  transition: opacity var(--transition-normal);
+}
+.player-container.controls-visible .player__audio-tile .library__thumb-novideo-mark,
+.player-container.controls-visible .player__audio-tile .library__thumb-novideo-title {
+  opacity: 1;
+}
+/* the title's 2vw is the WINDOW's width: 22 px in a 340 px mini player */
+.player-container--mini .player__audio-tile .library__thumb-novideo-title {
+  font-size: 13px;
 }
 
 /* Z kept on into a new video (lr_x3 #447, edge-hold-carry.js): the note on
@@ -1632,6 +1699,12 @@ html.has-wco .player__queue-toggle {
 }
 
 html.has-wco .player__top-bar :is(button, input, select, a, [role="button"], [tabindex]) {
+  -webkit-app-region: no-drag;
+}
+
+/* The stream quality menu hangs below the bar: not title bar (Chromium 152+
+   children inherit the drag region; see the same rule in nav-bar.css). */
+html.has-wco .player__top-bar :is([role="menu"], .player__quality-menu) {
   -webkit-app-region: no-drag;
 }
 @media (min-width: 1024px) {
@@ -2779,6 +2852,17 @@ html.has-wco .player__top-bar :is(button, input, select, a, [role="button"], [ta
   color: var(--text-primary);
 }
 
+/* Devices > E-stim (estim-audio-panel.js, 2026-12-11): the three sliders start
+   at one line, and the notes under them read as separate notes. */
+.estim-panel .connection-panel__device-safety > span:first-child {
+  flex: 0 0 auto;
+  min-width: 7em;
+  white-space: nowrap;
+}
+.estim-panel__intro { margin: 0 0 10px; }
+.estim-panel__now { margin: 12px 0 0; color: var(--text-primary); }
+.estim-panel__safety { margin: 8px 0 0; }
+
 .connection-panel__safety-value--warn {
   color: var(--state-warning);
   font-weight: 600;
@@ -3817,6 +3901,22 @@ body:not(.controls-popover-open):has(#player-container.player-container--editor-
 @keyframes gap-skip-in {
   from { opacity: 0; transform: translateY(10px); }
   to { opacity: 1; transform: translateY(0); }
+}
+
+/* The plain "Skip to next action" button fades out with the player's own UI
+   when the mouse rests, and comes back with it (Dave 2026-12-15: "the skip to
+   next action button should probablly dissapear when the rest of the ui does
+   too"): the same class and timing as the top bar and the controls; paused,
+   it stays. An auto-skip COUNTDOWN stays on screen (.gap-skip--countdown): it
+   is about to move the video, and its Cancel is the only way to stop it. The
+   buttons fade, not the overlay: its entrance animation holds opacity 1. */
+.gap-skip__btn,
+.gap-skip__cancel {
+  transition: background 150ms, border-color 150ms, color 150ms, opacity var(--transition-normal);
+}
+.player-container:not(.controls-visible) .gap-skip:not(.gap-skip--countdown) > * {
+  opacity: 0;
+  pointer-events: none;
 }
 
 /* Update toast (rich content with button) */

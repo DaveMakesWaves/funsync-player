@@ -145,6 +145,52 @@
               <label class="sheet__option"><input type="radio" name="vr" value="flat"><span data-i18n="webRemote.filterSheet.vrFlat">Non-VR</span></label>
             </div>
           </section>
+          <!-- Videos or audio files (2026-12-15), as the desktop's Filters. Session-only. -->
+          <section class="sheet__group">
+            <h3 class="sheet__group-title" data-i18n="webRemote.filterSheet.typeHeader">Type</h3>
+            <div class="sheet__options" role="radiogroup" aria-label="Type filter" data-i18n-aria-label="webRemote.filterSheet.typeAria" data-filter="type">
+              <label class="sheet__option"><input type="radio" name="type" value="all"><span data-i18n="webRemote.filterSheet.typeAll">All</span></label>
+              <label class="sheet__option"><input type="radio" name="type" value="video"><span data-i18n="webRemote.filterSheet.typeVideo">Videos</span></label>
+              <label class="sheet__option"><input type="radio" name="type" value="audio"><span data-i18n="webRemote.filterSheet.typeAudio">Audio</span></label>
+            </div>
+          </section>
+          <!-- EroScripts post, Tagged and Device speed (2026-12-10), as the desktop's
+               Filters. Session-only. -->
+          <section class="sheet__group">
+            <h3 class="sheet__group-title" data-i18n="webRemote.filterSheet.postHeader">EroScripts post</h3>
+            <div class="sheet__options" role="radiogroup" aria-label="EroScripts post" data-i18n-aria-label="webRemote.filterSheet.postHeader" data-filter="post">
+              <label class="sheet__option"><input type="radio" name="post" value="any"><span data-i18n="webRemote.filterSheet.anyAll">All</span></label>
+              <label class="sheet__option"><input type="radio" name="post" value="linked"><span data-i18n="webRemote.filterSheet.postLinked">Linked</span></label>
+              <label class="sheet__option"><input type="radio" name="post" value="unlinked"><span data-i18n="webRemote.filterSheet.postUnlinked">Not linked</span></label>
+            </div>
+          </section>
+          <section class="sheet__group">
+            <h3 class="sheet__group-title" data-i18n="webRemote.filterSheet.taggedHeader">Tagged</h3>
+            <div class="sheet__options" role="radiogroup" aria-label="Tagged" data-i18n-aria-label="webRemote.filterSheet.taggedHeader" data-filter="tagged">
+              <label class="sheet__option"><input type="radio" name="tagged" value="any"><span data-i18n="webRemote.filterSheet.anyAll">All</span></label>
+              <label class="sheet__option"><input type="radio" name="tagged" value="tagged"><span data-i18n="webRemote.filterSheet.taggedYes">With tags</span></label>
+              <label class="sheet__option"><input type="radio" name="tagged" value="untagged"><span data-i18n="webRemote.filterSheet.taggedNo">Without tags</span></label>
+            </div>
+          </section>
+          <section class="sheet__group">
+            <h3 class="sheet__group-title" data-i18n="webRemote.filterSheet.speedHeader">Device speed</h3>
+            <div class="sheet__options" role="radiogroup" aria-label="Device speed" data-i18n-aria-label="webRemote.filterSheet.speedHeader" data-filter="speedDevice">
+              <label class="sheet__option"><input type="radio" name="speedDevice" value="any"><span data-i18n="webRemote.filterSheet.anyAll">All</span></label>
+              <label class="sheet__option"><input type="radio" name="speedDevice" value="handy2"><span data-speed-device="handy2"></span></label>
+              <label class="sheet__option"><input type="radio" name="speedDevice" value="handy2Pro"><span data-speed-device="handy2Pro"></span></label>
+              <label class="sheet__option"><input type="radio" name="speedDevice" value="handy1"><span data-speed-device="handy1"></span></label>
+              <label class="sheet__option"><input type="radio" name="speedDevice" value="handy2ProOverclocked"><span data-speed-device="handy2ProOverclocked"></span></label>
+            </div>
+            <div class="sheet__options" role="radiogroup" aria-label="Show" data-i18n-aria-label="webRemote.filterSheet.speedShowAria" data-filter="speedShow" data-speed-fit-more hidden>
+              <label class="sheet__option"><input type="radio" name="speedShow" value="fits"><span data-i18n="webRemote.filterSheet.speedFits">Scripts it can play</span></label>
+              <label class="sheet__option"><input type="radio" name="speedShow" value="tooFast"><span data-i18n="webRemote.filterSheet.speedTooFast">Scripts too fast for it</span></label>
+            </div>
+            <label class="sheet__percent" data-speed-fit-more hidden>
+              <span data-i18n="webRemote.filterSheet.speedPercent">Allowed over its top speed (% of moving time)</span>
+              <input type="number" id="speedFitPercent" min="0" max="100" step="1" inputmode="numeric" value="5">
+            </label>
+            <p class="sheet__hint" data-i18n="webRemote.filterSheet.speedHint" data-speed-fit-more hidden>Uses each device's top speed at full stroke. Scripts whose speeds are still being worked out appear in neither list.</p>
+          </section>
           <!-- Tags (P1 tags, 2026-11-18): the desktop's merged tags, grouped by
                facet. Filled by app.js from /api/remote/tags when the sheet
                first opens; hidden while there are none. Not remembered
@@ -187,7 +233,10 @@
                  data-i18n here. Matches the desktop picker. -->
             <label class="sheet__option sheet__option--sort"><input type="radio" name="sort" value="name"><span class="sheet__option-label"></span><span class="sheet__option-dirs" role="group"><button type="button" class="sheet__option-dir" data-dir="asc">↑</button><button type="button" class="sheet__option-dir" data-dir="desc">↓</button></span></label>
             <label class="sheet__option sheet__option--sort"><input type="radio" name="sort" value="filePath"><span class="sheet__option-label"></span><span class="sheet__option-dirs" role="group"><button type="button" class="sheet__option-dir" data-dir="asc">↑</button><button type="button" class="sheet__option-dir" data-dir="desc">↓</button></span></label>
+            <label class="sheet__option sheet__option--sort"><input type="radio" name="sort" value="addedAt"><span class="sheet__option-label"></span><span class="sheet__option-dirs" role="group"><button type="button" class="sheet__option-dir" data-dir="asc">↑</button><button type="button" class="sheet__option-dir" data-dir="desc">↓</button></span></label>
+            <label class="sheet__option sheet__option--sort"><input type="radio" name="sort" value="updatedAt"><span class="sheet__option-label"></span><span class="sheet__option-dirs" role="group"><button type="button" class="sheet__option-dir" data-dir="asc">↑</button><button type="button" class="sheet__option-dir" data-dir="desc">↓</button></span></label>
             <label class="sheet__option sheet__option--sort"><input type="radio" name="sort" value="dateAdded"><span class="sheet__option-label"></span><span class="sheet__option-dirs" role="group"><button type="button" class="sheet__option-dir" data-dir="asc">↑</button><button type="button" class="sheet__option-dir" data-dir="desc">↓</button></span></label>
+            <label class="sheet__option sheet__option--sort"><input type="radio" name="sort" value="playCount"><span class="sheet__option-label"></span><span class="sheet__option-dirs" role="group"><button type="button" class="sheet__option-dir" data-dir="asc">↑</button><button type="button" class="sheet__option-dir" data-dir="desc">↓</button></span></label>
             <label class="sheet__option sheet__option--sort"><input type="radio" name="sort" value="duration"><span class="sheet__option-label"></span><span class="sheet__option-dirs" role="group"><button type="button" class="sheet__option-dir" data-dir="asc">↑</button><button type="button" class="sheet__option-dir" data-dir="desc">↓</button></span></label>
             <label class="sheet__option sheet__option--sort"><input type="radio" name="sort" value="avgSpeed"><span class="sheet__option-label"></span><span class="sheet__option-dirs" role="group"><button type="button" class="sheet__option-dir" data-dir="asc">↑</button><button type="button" class="sheet__option-dir" data-dir="desc">↓</button></span></label>
             <label class="sheet__option sheet__option--sort"><input type="radio" name="sort" value="maxSpeed"><span class="sheet__option-label"></span><span class="sheet__option-dirs" role="group"><button type="button" class="sheet__option-dir" data-dir="asc">↑</button><button type="button" class="sheet__option-dir" data-dir="desc">↓</button></span></label>

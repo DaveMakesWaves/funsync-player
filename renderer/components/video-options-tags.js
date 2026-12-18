@@ -1503,6 +1503,20 @@ class TagsSection {
     else this.addInput.removeAttribute('aria-activedescendant');
   }
 
+  /**
+   * A tag typed in "Add a tag…" and not added yet is added now (test run
+   * 2026-12-18 T5: Next / Previous / Done in a tagging queue dropped it
+   * without a word). Returns true when nothing is left typed (empty box, or
+   * added, or already on the video); false when the text was refused: the
+   * reason is on the live line and the box keeps it, so the caller stays.
+   */
+  commitTyped() {
+    if (this.disposed || !this.addInput) return true;
+    if (!String(this.addInput.value || '').trim()) return true;
+    const plan = this.addTag(this.addInput.value);
+    return !!plan?.ok;
+  }
+
   onAddKeydown(e) {
     const { open, items, active } = this.suggest;
     if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
@@ -1934,5 +1948,6 @@ export function mountTagsSection(host, ctx) {
     dispose() { section.dispose(); },
     handleEscape(event) { return section.handleEscape(event); },
     refresh() { if (!section.disposed) section.render(); },
+    commitTyped() { return section.commitTyped(); },
   };
 }

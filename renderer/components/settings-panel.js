@@ -60,6 +60,8 @@ const SETTINGS_DEFAULTS = {
   'player.autoplayOnOpen': false,
   // MUST match electron/store.js.
   'player.resumeFromLibrary': 'off',
+  // MUST match electron/store.js (forum #523).
+  'player.scriptsInPlayer': false,
   'player.rangeExtender.enabled': false,
   // MUST match electron/store.js — see the note on preferMultiAxis there.
   'player.rangeLivePreview': true,
@@ -199,6 +201,7 @@ export class SettingsPanel {
     onPreferMultiAxisChanged,
     getMultiAxisEligibleCount,
     onFindDuplicates,
+    onFindLikelyPairs,
     onSmoothingChanged,
     onSpeedLimitChanged,
     onLinearStrategyChanged,
@@ -265,6 +268,8 @@ export class SettingsPanel {
     // Opens the duplicate-finder modal. app.js owns it because it needs the
     // library's video list and has to trigger a rescan after files are removed.
     this.onFindDuplicates = onFindDuplicates || null;
+    // Likely pairs (pallokala2 #508): Settings > Data, beside Find duplicates.
+    this.onFindLikelyPairs = onFindLikelyPairs || null;
     this.onSmoothingChanged = onSmoothingChanged || null;
     this.onSpeedLimitChanged = onSpeedLimitChanged || null;
     this.onLinearStrategyChanged = onLinearStrategyChanged || null;
@@ -595,6 +600,7 @@ export class SettingsPanel {
           sec('sp-sec-library', 'settingsPanel.sources.cardsHeader'),
           sec('sp-sec-tags', 'settingsPanel.sources.tagsHeader'),
           sec('sp-sec-duplicates', 'settingsPanel.duplicates.sectionHeader'),
+          sec('sp-sec-likely-pairs', 'likelyPairs.sectionHeader'),
           sec('sp-sec-stash', 'settingsPanel.stash.header'),
         ],
       },
@@ -2027,6 +2033,11 @@ export class SettingsPanel {
         </select>
       </div>
       <div class="settings-panel__hint" id="sp-resume-library-hint">${t('settingsPanel.playback.resumeLibraryHint')}</div>
+      <div class="settings-panel__field">
+        <label class="settings-panel__field-label" for="sp-scripts-in-player">${t('settingsPanel.playback.scriptsInPlayerLabel')}</label>
+        <input type="checkbox" id="sp-scripts-in-player" class="settings-panel__input settings-panel__input--checkbox" ${this._settings.get('player.scriptsInPlayer') === true ? 'checked' : ''} aria-describedby="sp-scripts-in-player-hint">
+      </div>
+      <div class="settings-panel__hint" id="sp-scripts-in-player-hint">${t('settingsPanel.playback.scriptsInPlayerHint')}</div>
     `;
     // Resume from the library (Xai, 2026-12-04): read by app.js at each
     // video load and position save, so nothing to tell anyone.
@@ -2050,6 +2061,12 @@ export class SettingsPanel {
       ?.addEventListener('change', (e) => {
         this._settings.set('player.autoplayOnOpen', !!e.target.checked);
       });
+    // Scripts with no video in the player (forum #523): read by app.js at
+    // each play, so nothing to tell anyone.
+    playbackSection.querySelector('#sp-scripts-in-player')
+      ?.addEventListener('change', (e) => {
+        this._settings.set('player.scriptsInPlayer', !!e.target.checked);
+      });
     playbackSection.querySelector('#sp-remember-speed')
       .addEventListener('change', (e) => {
         this._settings.set('player.rememberPlaybackSpeed', !!e.target.checked);
@@ -2061,7 +2078,7 @@ export class SettingsPanel {
         if (this.onInlineHeatmapPlayheadChanged) this.onInlineHeatmapPlayheadChanged(!!e.target.checked);
       });
     // How a video opens first, then how it keeps going.
-    for (const id of ['sp-autoplay-on-open', 'sp-resume-library', 'sp-open-fullscreen', 'sp-remember-speed', 'sp-mini-player']) {
+    for (const id of ['sp-autoplay-on-open', 'sp-resume-library', 'sp-open-fullscreen', 'sp-scripts-in-player', 'sp-remember-speed', 'sp-mini-player']) {
       const field = playbackSection.querySelector(`#${id}`)?.closest('.settings-panel__field');
       const hint = playbackSection.querySelector(`#${id}-hint`);
       if (field) playbackSection.appendChild(field);
@@ -3420,6 +3437,31 @@ export class SettingsPanel {
     });
     dupesSection.appendChild(dupesBtn);
     panel.appendChild(dupesSection);
+
+    // --- Section: Likely pairs (pallokala2 #508, 2026-12-10) --------------
+    // Unpaired videos and scripts that probably belong together (length and
+    // name): pair them, or rename a script to its video's name.
+    const pairsSection = document.createElement('div');
+    pairsSection.className = 'settings-panel__section';
+    pairsSection.id = 'sp-sec-likely-pairs';
+    const pairsHeader = document.createElement('h2');
+    pairsHeader.className = 'settings-panel__section-header';
+    pairsHeader.textContent = t('likelyPairs.sectionHeader');
+    const pairsBlurb = document.createElement('div');
+    pairsBlurb.className = 'settings-panel__hint';
+    pairsBlurb.style.marginBottom = '12px';
+    pairsBlurb.textContent = t('likelyPairs.sectionBlurb');
+    const pairsBtn = document.createElement('button');
+    pairsBtn.type = 'button';
+    pairsBtn.className = 'settings-panel__add-btn';
+    pairsBtn.style.borderStyle = 'solid';
+    pairsBtn.id = 'sp-find-likely-pairs';
+    pairsBtn.textContent = t('likelyPairs.findBtn');
+    pairsBtn.addEventListener('click', () => {
+      if (this.onFindLikelyPairs) this.onFindLikelyPairs();
+    });
+    pairsSection.append(pairsHeader, pairsBlurb, pairsBtn);
+    panel.appendChild(pairsSection);
 
     // The whole dialog, not this tab: _placeSections may move a section.
     const root = this._lookupRoot || panel;

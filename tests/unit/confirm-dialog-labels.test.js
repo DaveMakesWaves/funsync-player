@@ -171,6 +171,48 @@ describe('the Safety Cap warning (V74, V76)', () => {
   });
 });
 
+// --- The Devices panel's E-stim level (lr_x3, 2026-12-11) ------------------
+
+/** The Devices panel's E-stim tab, opened, with an engine stand-in (estim-audio-panel.js mounts on first show). */
+async function estimTab(settings) {
+  const listeners = new Set();
+  const engine = {
+    status: 'ready', device: { id: 'usb1', label: 'USB Audio' }, settings: {}, configured: [],
+    onEvent(fn) { listeners.add(fn); return () => listeners.delete(fn); },
+    async listOutputs() { return [{ id: 'usb1', label: 'USB Audio' }]; },
+    async refresh() {},
+    async configure(s) { this.configured.push(s); this.settings = s; },
+  };
+  const panel = new ConnectionPanel({
+    handyManager: { on() {}, off() {} }, settings, estimAudio: engine, getEstimNow: () => ({ hasVideo: false, file: null }),
+  });
+  panel._switchTab('estim');
+  const until = Date.now() + 3000;
+  while (!panel._panel.querySelector('.estim-panel .connection-panel__safety-slider') && Date.now() < until) await flush();
+  return { panel, engine, slider: panel._panel.querySelector('.estim-panel .connection-panel__safety-slider') };
+}
+
+describe('the E-stim level warning', () => {
+  for (const locale of LOCALES) {
+    it(`asks to set the level, not to delete, in ${locale}; Cancel keeps the level it had`, async () => {
+      useLocale(locale);
+      const settings = settingsFake([['estim', { deviceId: 'usb1', deviceLabel: 'USB Audio', level: 70 }]]);
+      const { slider } = await estimTab(settings);
+      expect(slider).toBeTruthy();
+      slider.value = '95';
+      slider.dispatchEvent(new Event('input', { bubbles: true }));
+      slider.dispatchEvent(new Event('change', { bubbles: true }));
+      await dialogs(1);
+      expect(actionText()).toBe(t('connection.estim.highLevelConfirm', { percent: 95 }));
+      expect(actionText()).not.toBe(B[locale].common.delete);
+      expect(messageText()).toBe(t('connection.estim.highLevelBody', { percent: 95 }));
+      await cancelTop();
+      expect(settings.get('estim').level).toBe(70);
+      expect(slider.value).toBe('70');
+    });
+  }
+});
+
 // --- Settings ---------------------------------------------------------------
 
 /** Open the real Settings modal on an area, as a click on the rail does. */
@@ -664,8 +706,9 @@ describe('coverage', () => {
     }
     expect(callers).toEqual({
       'renderer/components/categories.js': 1,           // Delete Category
-      'renderer/components/connection-panel.js': 1,     // Safety Cap
+      'renderer/components/connection-panel.js': 2,     // Safety Cap; the E-stim level (handed to estim-audio-panel.js)
       'renderer/components/duplicates-modal.js': 1,     // Move to Recycle Bin (duplicates-modal tests)
+      'renderer/components/likely-pairs-modal.js': 1,   // Rename the script? (likely-pairs.test.js: its confirm button reads "Rename")
       'renderer/components/eroscripts-view.js': 1,      // Delete feed (eroscripts-tab.test.js: its confirm button reads "Delete feed")
       'renderer/components/replace-question.js': 1,     // Replace <name>? / Replace N files? (round 2, R3-02: the EroScripts panel and Associate's search)
       'renderer/components/playlists.js': 2,            // Delete Playlist, Remove N selected videos (FT-104)

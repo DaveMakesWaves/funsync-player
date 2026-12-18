@@ -94,6 +94,27 @@ def describe_binaries() -> dict:
     }
 
 
+def tools_available() -> dict:
+    """Can each binary be run: found on disk, or on PATH (shutil.which)?
+    {ffmpeg, ffprobe, bundled}. `bundled` is both found as files, not on PATH."""
+    import shutil
+    bins = describe_binaries()
+
+    def usable(name_or_path: str, found_on_disk: bool) -> bool:
+        if found_on_disk:
+            return True
+        try:
+            return bool(name_or_path) and shutil.which(name_or_path) is not None
+        except Exception:
+            return False
+
+    return {
+        "ffmpeg": usable(bins["ffmpeg"], bins["ffmpeg_bundled"]),
+        "ffprobe": usable(bins["ffprobe"], bins["ffprobe_bundled"]),
+        "bundled": bool(bins["ffmpeg_bundled"] and bins["ffprobe_bundled"]),
+    }
+
+
 # Suppress the cmd.exe window that Windows creates for every ffmpeg /
 # ffprobe subprocess when the parent is a GUI app. The PyInstaller spec
 # ships the backend as `console=False` (windowed exe), and under those

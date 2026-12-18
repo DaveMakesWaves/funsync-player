@@ -643,12 +643,13 @@ export class NavBar {
   /**
    * Paint the Devices pill (deviceStatusSummary). app.js calls this on every
    * device event with every connected device; `connecting` while the Handy
-   * is connecting.
-   * @param {{devices?: {label: string, state?: string}[], connecting?: boolean}} [opts]
+   * is connecting; `stoppable` while Stop all has something to stop that is
+   * not in the list (the e-stim output).
+   * @param {{devices?: {label: string, state?: string}[], connecting?: boolean, stoppable?: boolean}} [opts]
    */
-  setDeviceStatus({ devices = [], connecting = false } = {}) {
+  setDeviceStatus({ devices = [], connecting = false, stoppable = false } = {}) {
     if (!this._handyLed || !this._handyText) return;
-    this._lastDeviceStatus = { devices, connecting };
+    this._lastDeviceStatus = { devices, connecting, stoppable };
     const shownBefore = this._handyText.textContent;
     const sum = deviceStatusSummary(devices, { connecting });
     this._handyLed.className = 'nav-bar__handy-led';
@@ -659,9 +660,10 @@ export class NavBar {
     this._handyBtn.setAttribute('aria-label', sum.aria);
     this._handyBtn.dataset.status = sum.status;
     // Stop all (DESIGN.md §1.6 S1) shows while anything is connected,
-    // a device that is not responding included.
+    // a device that is not responding included, and while something that is
+    // not a listed device can be stopped (`stoppable`: the e-stim output).
     if (this._stopAllBtn) {
-      const hide = sum.count === 0;
+      const hide = sum.count === 0 && !stoppable;
       if (this._stopAllBtn.hidden !== hide) {
         this._stopAllBtn.hidden = hide;
         this._layoutRightSide();

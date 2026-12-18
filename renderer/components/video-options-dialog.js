@@ -197,9 +197,12 @@ export async function openVideoOptionsDialog(host, video, opts = {}) {
   let section = SECTIONS.includes(opts.section) ? opts.section : lastSection;
   let focusKey = opts.focusKey || null;
   let current = video;
+  // A tagging queue (Xai, 2026-12-10): "n of N" with Previous / Next.
+  const queue = opts.queue && Number.isInteger(opts.queue.index) && Number.isInteger(opts.queue.total) ? opts.queue : null;
   for (;;) {
-    const result = await openOnce(host, current, { section, focusKey });
+    const result = await openOnce(host, current, { section, focusKey, queue });
     if (result?.kind === 'tag' && typeof result.key === 'string') return { kind: 'tag', key: result.key, tag: result.tag || null };
+    if (result?.kind === 'queue') return { kind: 'queue', step: result.step === -1 ? -1 : 1 };
     if (result?.kind !== 'action') return result?.kind === 'play' ? { kind: 'play' } : { kind: 'closed' };
     try {
       await result.run();
@@ -216,8 +219,8 @@ export async function openVideoOptionsDialog(host, video, opts = {}) {
   }
 }
 
-function openOnce(host, video, { section, focusKey }) {
-  const ui = new VideoOptionsUI(host, video, section, focusKey);
+function openOnce(host, video, { section, focusKey, queue = null }) {
+  const ui = new VideoOptionsUI(host, video, section, focusKey, queue);
   return ui.open();
 }
 
@@ -226,7 +229,8 @@ function openOnce(host, video, { section, focusKey }) {
 // ---------------------------------------------------------------------------
 
 class VideoOptionsUI {
-  constructor(host, video, section, focusKey) {
+  constructor(host, video, section, focusKey, queue = null) {
+    this.queue = queue;
     this.host = host;
     this.settings = host.settings;
     this.path = video.path;
@@ -291,6 +295,34 @@ class VideoOptionsUI {
     body.addEventListener('keydown', (e) => {
       if (DIALOG_NAV_KEYS.has(e.key)) e.stopPropagation();
     });
+
+    // A tagging queue (Xai, 2026-12-10): where you are, and Previous / Next
+    // (the dialog closes and opens on the next video, on this section).
+    if (this.queue) {
+      const bar = document.createElement('div');
+      bar.className = 'video-options__queue';
+      const where = document.createElement('span');
+      where.className = 'video-options__queue-where';
+      where.textContent = t('videoOptions.queuePosition', { index: this.queue.index + 1, total: this.queue.total });
+      const prev = document.createElement('button');
+      prev.type = 'button';
+      prev.className = 'modal-btn modal-btn--secondary video-options__queue-prev';
+      prev.textContent = t('videoOptions.queuePrevious');
+      prev.disabled = this.queue.index === 0;
+      // A tag typed and not added goes on first (test run T5); a refused one
+      // keeps the dialog here, its reason on the live line.
+      prev.addEventListener('click', () => { if (this._commitTypedTag()) this.close({ kind: 'queue', step: -1 }); });
+      const next = document.createElement('button');
+      next.type = 'button';
+      next.className = 'modal-btn modal-btn--primary video-options__queue-next';
+      const last = this.queue.index >= this.queue.total - 1;
+      next.textContent = t(last ? 'videoOptions.queueDone' : 'videoOptions.queueNext');
+      next.addEventListener('click', () => {
+        if (this._commitTypedTag()) this.close(last ? { kind: 'closed' } : { kind: 'queue', step: 1 });
+      });
+      bar.append(where, prev, next);
+      body.appendChild(bar);
+    }
 
     const panel = body.closest('.modal-panel');
     const titleEl = panel?.querySelector('.modal-title');
@@ -378,6 +410,15 @@ class VideoOptionsUI {
     }
 
     this.activate(this.activeId, { focus: false });
+  }
+
+  /** The Tags section's typed, not added tag goes on (T5); false: refused, stay. */
+  _commitTypedTag() {
+    if (!this.tags || typeof this.tags.commitTyped !== 'function') return true;
+    try { return this.tags.commitTyped() !== false; } catch (err) {
+      console.warn('[VideoOptions] tags commit threw', err);
+      return true;
+    }
   }
 
   _initialFocus(body) {

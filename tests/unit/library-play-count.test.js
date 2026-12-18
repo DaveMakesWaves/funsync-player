@@ -13,6 +13,7 @@ import { liftAppClass } from './helpers/app-methods.js';
 import { sortVideos } from '../../renderer/js/library-search.js';
 import { sortVideos as phoneSortVideos } from '../../backend/web-remote/library-search.js';
 import { PER_VIDEO_SETTING_KEYS } from '../../renderer/js/delete-plan.js';
+import { playCountThreshold } from '../../renderer/js/resume-position.js';
 
 const A = 'C:\\Lib\\Alpha.mp4';
 const B = 'C:\\Lib\\Bravo.mp4';
@@ -117,6 +118,104 @@ describe('the play counter', () => {
 
   it('is forgotten with the video when you delete it', () => {
     expect(PER_VIDEO_SETTING_KEYS).toContain('playCounts');
+  });
+});
+
+// Test run 2026-12-18 T2: a video under 10 s was never counted, even played
+// to the end; two separate phone plays of a 9 s file added up to one.
+describe('short videos and phone openings (T2)', () => {
+  it('the threshold: 10 s, or 80 % of a shorter video; unknown length is 10 s', () => {
+    expect(playCountThreshold(600)).toBe(10);
+    expect(playCountThreshold(12.5)).toBe(10);
+    expect(playCountThreshold(7)).toBeCloseTo(5.6);
+    expect(playCountThreshold(NaN)).toBe(10);
+    expect(playCountThreshold(0)).toBe(10);
+    expect(playCountThreshold(undefined)).toBe(10);
+  });
+
+  it('a 7 s clip played to the end is one play; 3 s of it is none', () => {
+    vi.useFakeTimers({ now: 1_000_000 });
+    const { app, clock, counts } = build();
+    clock.duration = 7;
+    app._samplePlayCount();
+    play(app, clock, 3);
+    expect(counts()[A]).toBeUndefined();
+    play(app, clock, 4);
+    expect(counts()[A]?.count).toBe(1);
+  });
+
+  it('the last stretch before the end counts (sampled by the pause / ended event, not a tick)', () => {
+    vi.useFakeTimers({ now: 1_000_000 });
+    const { app, clock, counts } = build();
+    clock.duration = 7;
+    app._samplePlayCount();                  // the phone's 'playing'
+    vi.advanceTimersByTime(7000);
+    clock.currentTime = 7;
+    clock.paused = true;                     // ended: already paused when the event comes
+    app._samplePlayCount();                  // a plain tick sees a paused clock: nothing
+    expect(counts()[A]).toBeUndefined();
+    clock.paused = false;
+    clock.currentTime = 0;
+    app._videoLoadGen = 2;                   // (a fresh opening for the second half)
+    app._samplePlayCount();
+    vi.advanceTimersByTime(7000);
+    clock.currentTime = 7;
+    clock.paused = true;
+    app._samplePlayCount({ final: true });   // the 'ended' event
+    expect(counts()[A]?.count).toBe(1);
+  });
+
+  // The phone's own clock (its proxy), its own video: here B while the
+  // desktop has A open.
+  const onPhone = (app, clock) => Object.assign(app, {
+    _remoteActive: true, _remotePhoneLoadGen: 1, _phoneSyncOffsetPath: B,
+    _remoteProxy: { asVideoPlayerWrapper: () => clock },
+    _resumeClockSource: () => null,           // the desktop's clock: not B's
+  });
+
+  it('two separate phone openings of a 9 s file are two plays, not one made of both', () => {
+    vi.useFakeTimers({ now: 1_000_000 });
+    const { app, clock, counts } = build();
+    clock.duration = 9;
+    onPhone(app, clock);
+    app._samplePlayCount();
+    play(app, clock, 9);
+    expect(counts()[B]?.count).toBe(1);
+    // The phone opens it again: same desktop load, a new phone load.
+    app._remotePhoneLoadGen = 2;
+    clock.currentTime = 0;
+    app._samplePlayCount();
+    play(app, clock, 9);
+    expect(counts()[B]?.count).toBe(2);
+    expect(counts()[A]).toBeUndefined();      // the desktop's open video is not the one played
+  });
+
+  it('two half plays on the phone in separate openings never add up to a play', () => {
+    vi.useFakeTimers({ now: 1_000_000 });
+    const { app, clock, counts } = build();
+    clock.duration = 9;
+    onPhone(app, clock);
+    app._samplePlayCount();
+    play(app, clock, 4);
+    app._remotePhoneLoadGen = 2;
+    clock.currentTime = 0;
+    app._samplePlayCount();
+    play(app, clock, 4);
+    expect(counts()).toEqual({});
+  });
+
+  it('the phone proxy is watched once: playing / pause / ended sample the count', () => {
+    const Watch = liftAppClass(['_watchPhonePlayCount'], {});
+    const app = new Watch();
+    const calls = [];
+    app._samplePlayCount = (o) => calls.push(o?.final === true ? 'final' : 'tick');
+    const proxy = new EventTarget();
+    app._watchPhonePlayCount(proxy);
+    app._watchPhonePlayCount(proxy);         // a second phone video: no second listener
+    proxy.dispatchEvent(new Event('playing'));
+    proxy.dispatchEvent(new Event('pause'));
+    proxy.dispatchEvent(new Event('ended'));
+    expect(calls).toEqual(['tick', 'final', 'final']);
   });
 });
 

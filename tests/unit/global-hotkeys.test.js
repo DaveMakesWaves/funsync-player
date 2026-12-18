@@ -119,8 +119,9 @@ describe('V47: Settings has a binding row for each global hotkey', () => {
     mountRows(makeSettings());
     const labels = [...document.querySelectorAll('.global-hotkeys__label')].map((n) => n.textContent);
     // Stop all devices joined 2026-11-23 (DESIGN.md §2.15), unbound like the rest.
-    expect(labels).toEqual(['Play / pause', 'Orgasm Switch', 'Edge Hold', 'Stop all devices']);
-    for (const action of ['playPause', 'orgasm', 'edge', 'stopAll']) {
+    // Stroke to the top / bottom joined 2026-12-10 (pallokala2 #508), unbound too.
+    expect(labels).toEqual(['Play / pause', 'Orgasm Switch', 'Edge Hold', 'Stop all devices', 'Stroke to the top', 'Stroke to the bottom']);
+    for (const action of ['playPause', 'orgasm', 'edge', 'stopAll', 'strokeTop', 'strokeBottom']) {
       expect(box(action).getAttribute('aria-label')).toBe(row(action).querySelector('.global-hotkeys__label').textContent);
       expect(clearBtn(action).hidden).toBe(true); // nothing bound yet
     }
@@ -141,7 +142,7 @@ describe('V47: Settings has a binding row for each global hotkey', () => {
     const section = tab.querySelector('#sp-sec-global-hotkeys');
     expect(section).toBeTruthy();
     expect(section.querySelector('.settings-panel__section-header').textContent).toBe('Global hotkeys');
-    expect(section.querySelectorAll('.global-hotkeys__row')).toHaveLength(4);
+    expect(section.querySelectorAll('.global-hotkeys__row')).toHaveLength(6);
     expect(section.querySelector('[data-action="orgasm"] .key-capture').textContent).toBe('Ctrl+Alt+O');
     const keyboard = panel._railAreas().find((a) => a.id === 'keyboard');
     expect(keyboard.sections.map((g) => g.id)).toContain('sp-sec-global-hotkeys');
@@ -400,7 +401,7 @@ describe('V73: Settings refuses an everyday key, saying why, and never drops a s
     expect(settings.get('player.globalShortcuts')).toEqual({});
     expect(funsync.setSetting).not.toHaveBeenCalled();
     expect(funsync.setGlobalShortcuts).toHaveBeenCalledTimes(1); // boot only
-    for (const action of ['playPause', 'orgasm', 'edge', 'stopAll']) {
+    for (const action of ['playPause', 'orgasm', 'edge', 'stopAll', 'strokeTop', 'strokeBottom']) {
       expect(box(action).classList.contains('key-capture--empty'), action).toBe(true);
       expect(clearBtn(action).hidden).toBe(true);
     }

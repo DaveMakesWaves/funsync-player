@@ -32,7 +32,7 @@
 // before it runs out. An ending plays once and its last position is held.
 
 import { tileFinisherContent, holdFinisherEnd } from './orgasm-handy-engage.js';
-import { clampRawScriptContent } from './device-transform-stack.js';
+import { limitRawScriptContent } from './device-transform-stack.js';
 
 /** The still gap after the video and after each pattern. */
 export const PARK_HOLD_MS = 10000;
@@ -60,33 +60,36 @@ function actionsOf(content) {
 
 /**
  * The key a parked pattern is found by at the press: the same pattern, the
- * same way (loop or ending) and the same output limit. Anything else goes up
- * at the press.
+ * same way (loop or ending), the same output limit and the same range.
+ * Anything else goes up at the press. No range keeps the key it had before
+ * the range existed.
  * @param {string} rawContent — the pattern's funscript JSON
- * @param {{once?: boolean, cutoff?: object|null}} [opts]
+ * @param {{once?: boolean, cutoff?: object|null, range?: object|null}} [opts]
  */
-export function parkedKey(rawContent, { once = false, cutoff = null } = {}) {
-  return `${once === true ? 'once' : 'loop'}|${JSON.stringify(cutoff ?? null)}|${String(rawContent ?? '')}`;
+export function parkedKey(rawContent, { once = false, cutoff = null, range = null } = {}) {
+  const r = range ? `r=${JSON.stringify(range)}|` : '';
+  return `${once === true ? 'once' : 'loop'}|${JSON.stringify(cutoff ?? null)}|${r}${String(rawContent ?? '')}`;
 }
 
 /**
  * One pattern made ready to park: a loop tiled short, or an ending with its
- * end held, clamped to the Autoblow's limit. Null when it cannot be parked
+ * end held, squashed into the Autoblow's range and clamped to its limit. Null when it cannot be parked
  * (unreadable, no length, or a loop that cannot be tiled to at least
  * PARK_MIN_LOOP_MS of whole loops within the point cap).
  * @returns {{actions: Array<{at: number, pos: number}>, lengthMs: number, loopMs: number|null, onceMs: number|null}|null}
  */
-export function parkablePattern(rawContent, { once = false, cutoff = null } = {}) {
+export function parkablePattern(rawContent, { once = false, cutoff = null, range = null } = {}) {
+  const limits = { range: range ?? null, cutoff: cutoff ?? null };
   const raw = actionsOf(rawContent);
   if (!raw || raw.actions.length === 0) return null;
   const lastAt = raw.actions[raw.actions.length - 1].at;
   if (once === true) {
-    const held = actionsOf(clampRawScriptContent(holdFinisherEnd(rawContent, PARK_ENDING_HOLD_MS), cutoff ?? null));
+    const held = actionsOf(limitRawScriptContent(holdFinisherEnd(rawContent, PARK_ENDING_HOLD_MS), limits));
     if (!held || held.actions.length === 0) return null;
     return { actions: held.actions, lengthMs: held.actions[held.actions.length - 1].at, loopMs: null, onceMs: lastAt };
   }
   if (raw.actions.length < 2 || !(lastAt > 0)) return null;
-  const tiled = actionsOf(clampRawScriptContent(tileFinisherContent(rawContent, PARK_LOOP_MS, PARK_MAX_ACTIONS), cutoff ?? null));
+  const tiled = actionsOf(limitRawScriptContent(tileFinisherContent(rawContent, PARK_LOOP_MS, PARK_MAX_ACTIONS), limits));
   if (!tiled || tiled.actions.length < 2) return null;
   // Only whole loops count: the point cap may cut the last one short.
   const wholeMs = Math.floor(tiled.actions[tiled.actions.length - 1].at / lastAt) * lastAt;
@@ -98,7 +101,7 @@ export function parkablePattern(rawContent, { once = false, cutoff = null } = {}
  * The video's script with the patterns parked after it.
  *
  * @param {string} videoContent — the video's script as it goes up (limits and filler baked in)
- * @param {Array<{feature: string, content: string, once?: boolean, cutoff?: object|null}>} patterns
+ * @param {Array<{feature: string, content: string, once?: boolean, cutoff?: object|null, range?: object|null}>} patterns
  * @param {{videoEndMs: number}} opts — the video's length: the patterns start after it
  * @returns {{content: string, slots: Object<string, {key: string, startMs: number, lengthMs: number, loopMs: number|null, onceMs: number|null, points: number}>}|null}
  *   null when nothing can be parked (the video's script is then sent as it is)
@@ -121,7 +124,7 @@ export function composeParkedScript(videoContent, patterns, { videoEndMs } = {})
   hold();
   for (const p of patterns) {
     if (!p || typeof p.feature !== 'string' || slots[p.feature]) continue;
-    const ready = parkablePattern(p.content, { once: p.once === true, cutoff: p.cutoff ?? null });
+    const ready = parkablePattern(p.content, { once: p.once === true, cutoff: p.cutoff ?? null, range: p.range ?? null });
     if (!ready) continue;
     const startMs = cursor;
     for (const a of ready.actions) out.push({ ...a, at: startMs + a.at });
@@ -129,7 +132,7 @@ export function composeParkedScript(videoContent, patterns, { videoEndMs } = {})
     lastAt = startMs + last.at;
     lastPos = last.pos;
     slots[p.feature] = {
-      key: parkedKey(p.content, { once: p.once === true, cutoff: p.cutoff ?? null }),
+      key: parkedKey(p.content, { once: p.once === true, cutoff: p.cutoff ?? null, range: p.range ?? null }),
       startMs,
       lengthMs: ready.lengthMs,
       loopMs: ready.loopMs,

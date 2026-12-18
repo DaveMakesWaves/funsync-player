@@ -17,6 +17,7 @@
 const fs = require('fs');
 const path = require('path');
 const { MEDIA_EXTS, isTransportStream } = require('./media-extensions');
+const { isAppleDoubleName } = require('./apple-double');
 
 /**
  * Hand the main process's event loop back for one turn.
@@ -318,6 +319,9 @@ async function scanLibrary(dirPathOrPaths, sourceMap, { log = console, readdir, 
   // destructive: a script in a folder we could not read must not be pruned.
   const skippedPaths = [];
   let rawEntryCount = 0;
+  // macOS `._` files (apple-double.js): left out of every pass below (videos,
+  // scripts, subtitles), never deleted. Counted for one log line.
+  let appleDoubleSkipped = 0;
   const scanStart = Date.now();
   for (const dp of dirPaths) {
     if (!dp) continue;
@@ -330,6 +334,7 @@ async function scanLibrary(dirPathOrPaths, sourceMap, { log = console, readdir, 
       }
       rawEntryCount += dirEntries.length;
       for (const entry of dirEntries) {
+        if (isAppleDoubleName(entry.name) && !entry.isDirectory?.()) { appleDoubleSkipped++; continue; }
         const parent = entry.parentPath || entry.path || dp;
         const full = canonicalise(path.join(parent, entry.name));
         if (seenPaths.has(full)) continue;
@@ -341,7 +346,10 @@ async function scanLibrary(dirPathOrPaths, sourceMap, { log = console, readdir, 
       failedPaths.push(dp);
     }
   }
-  const dupesDropped = rawEntryCount - entries.length;
+  if (appleDoubleSkipped > 0) {
+    log.info(`[Library] Left out ${appleDoubleSkipped} macOS metadata file(s) (names starting with "._")`);
+  }
+  const dupesDropped = rawEntryCount - appleDoubleSkipped - entries.length;
   if (dupesDropped > 0) {
     log.info(`[Library] Scanned ${entries.length} unique entries (${dupesDropped} duplicates dropped from overlapping sources) in ${Date.now() - scanStart}ms from ${dirPaths.length} source(s)`);
   } else {

@@ -65,9 +65,13 @@ linux:
   target:
     - target: AppImage
       arch: x64
+  # electron-builder 26 wants the [Desktop Entry] keys under `entry:`; the
+  # 25 shape (keys straight under `desktop:`) fails its schema check and
+  # stops EVERY build, Windows too (found 2026-12-08, the 25 -> 26 update).
   desktop:
-    Name: FunSync Player
-    Comment: Video player with device integration for synchronized funscript playback
+    entry:
+      Name: FunSync Player
+      Comment: Video player with device integration for synchronized funscript playback
   extraFiles:
     - from: ffmpeg-linux/
       to: ffmpeg
@@ -97,6 +101,13 @@ nsis:
   createDesktopShortcut: true        # default state of the wizard checkbox
   createStartMenuShortcut: true
   uninstallDisplayName: FunSync Player
+  # Our own "is FunSync running?" check for the installer AND the uninstaller
+  # (builder's customCheckAppRunning hook): builder 26 puts the install folder
+  # in single quotes inside a PowerShell command, so a folder with an
+  # apostrophe (C:\Users\O'Brien\...) broke it and Setup could not close the
+  # running app (found 2026-12-08). Same logic, the folder passed in an
+  # environment variable. tests/unit/installer-app-running.test.js.
+  include: installer/installer.nsh
 
 publish:
   provider: github

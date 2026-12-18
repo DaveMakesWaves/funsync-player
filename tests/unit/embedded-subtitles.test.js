@@ -107,7 +107,10 @@ describe('the app', () => {
 
   it('wired: a video with no subtitle file asks for its own; each new video forgets the last one\'s tracks', () => {
     const src = fs.readFileSync('renderer/js/app.js', 'utf8');
-    expect(src).toMatch(/\} else if \(!videoData\?\._remote && !videoData\?\._stream\) \{\s+\/\/ No subtitle file beside it[^\n]*\n\s+this\._loadEmbeddedSubtitles\?\.\(videoData\?\.path\);/);
+    // A script played as a video (forum #523) is no file to look into: the
+    // condition also leaves out a .funscript path (script-in-player.test.js
+    // runs it: a video asks, a script never does).
+    expect(src).toMatch(/\} else if \(!videoData\?\._remote && !videoData\?\._stream && !\/\\\.funscript\$\/i\.test\(String\(videoData\?\.path \?\? ''\)\)\) \{\s+\/\/ No subtitle file beside it[^\n]*\n(?:\s+\/\/[^\n]*\n)*\s+this\._loadEmbeddedSubtitles\?\.\(videoData\?\.path\);/);
     expect(src).toMatch(/this\.videoPlayer\.clearSubtitles\(\);\s+\/\/ Its subtitle streams[^\n]*\n\s+this\._embeddedSubs = null;/);
     const vp = fs.readFileSync('renderer/js/video-player.js', 'utf8');
     expect(vp).toMatch(/async loadSubtitles\(file, \{ show = true \} = \{\}\)/);

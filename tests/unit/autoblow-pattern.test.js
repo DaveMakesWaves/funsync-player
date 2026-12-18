@@ -76,7 +76,7 @@ const METHODS = [
   '_uploadAndStartSync', '_tryStartAutoblowSync',
   '_ownVideoPaused', '_noteAutoblowForEdge', '_rearmAutoblowAfterEdge',
   '_onLeaveView', '_teardownPlayback', '_isOurVideoInPip', '_shouldEnterMiniplayer',
-  '_patternScriptRange', '_orgasmFollowScriptNow', '_orgasmLibrarySettings', '_orgasmLibrarySource',
+  '_patternScriptRange', '_patternWholeScriptRange', '_orgasmFollowScriptNow', '_orgasmLibrarySettings', '_orgasmLibrarySource',
   '_startFillerTest', '_handyTestBusy', '_startHandyTest', '_endHandyTest', '_restoreHandyAfterTest',
   '_pushRemoteOrgasmState', '_orgasmHolds',
   // the Autoblow's pattern path (xander4367 #466)
@@ -84,6 +84,8 @@ const METHODS = [
   '_releaseAutoblowPattern',
   // parked patterns and the owed put-back (xander4367 #503 / #505, 2026-12-04)
   '_autoblowParkedPatterns', '_restoreOwedAutoblow',
+  // the Autoblow's Stroke Range (es.bucktooth035 #514 / #516, 2026-12-10)
+  '_autoblowRangeFromSettings',
 ];
 
 let Lifted;
@@ -193,12 +195,12 @@ afterEach(async () => {
 });
 
 /** Alpha open and playing, its script on the Autoblow and the Autoblow's engine following it. */
-async function playAlpha() {
-  await app._playFromLibrary(fileItem(A), { name: 'a.funscript', textContent: SCRIPT_A }, null, []);
+async function playAlpha(script = SCRIPT_A) {
+  await app._playFromLibrary(fileItem(A), { name: 'a.funscript', textContent: script }, null, []);
   video.fire('loadeddata');
   video.play();
   await settle();
-  expect(await ab.uploadScript(SCRIPT_A)).toBe(true);
+  expect(await ab.uploadScript(script)).toBe(true);
   ab.start();
   await settle();
   expect(ab._active).toBe(true);
@@ -697,7 +699,11 @@ describe('X and Z parked after the video', () => {
     expect(sent).toEqual([`start@${ab._parked.edge.startMs}`]);
   });
 
-  it('Z following the script (measured at the press) is never parked; X still is', async () => {
+  // Test run 2026-12-18 T7 (Dave's choice A): every Edge Hold quick pick saves
+  // "Follow the script", so Z was uploaded at the press and the Autoblow
+  // stood still 3-4 s. On the Autoblow it is now the whole script's range,
+  // known at the upload: parked, and the press starts it with no upload.
+  it('Z following the script is parked with the whole script range; the press starts it, no upload', async () => {
     configureX();
     usePattern();
     // "Follow the script" in the shared choice, written the way Settings writes it.
@@ -706,9 +712,24 @@ describe('X and Z parked after the video', () => {
     for (const w of patternChoiceWrites('edge', { ...choice, rangeMode: 'script' }, patternChoicePlayer(get))) app._settingsMap.set(w.key, w.value);
     expect(readPatternChoice('edge', patternChoicePlayer(get)).rangeMode).toBe('script');
     video.duration = 120;
-    await playAlpha();
+    // Full strokes for the first minute, a quiet 40-60 stretch after: the
+    // range around 90 s (40-60) is not the whole script's (10-90).
+    const quiet = JSON.stringify({ actions: [
+      { at: 0, pos: 10 }, { at: 600, pos: 90 }, { at: 1200, pos: 10 },
+      { at: 80000, pos: 40 }, { at: 80600, pos: 60 }, { at: 81200, pos: 40 }, { at: 100000, pos: 60 },
+    ] });
+    app.funscriptEngine.getActions = () => JSON.parse(quiet).actions;
+    await playAlpha(quiet);
     expect(ab.hasParked('orgasm')).toBe(true);
-    expect(ab.hasParked('edge')).toBe(false);
+    expect(ab.hasParked('edge')).toBe(true);
+    // Pressed in the quiet stretch: still the parked one (whole range), no upload.
+    video.currentTime = 90;
+    expect(app._patternScriptRange()).not.toEqual(app._patternWholeScriptRange());
+    sent.length = 0;
+    app._onEdgeHold(true);
+    await settle();
+    expect(sent).toEqual([`start@${ab._parked.edge.startMs}`]);
+    expect(sent.some((x) => x.startsWith('upload'))).toBe(false);
   });
 
   it('the video\'s length unknown: nothing is parked (the patterns must start after the whole video), X uploads as before', async () => {
@@ -741,5 +762,95 @@ describe('X and Z parked after the video', () => {
     app._onOrgasmHold(false);
     await settle();
     expect(intervals[0].cleared).toBe(true);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// The Autoblow's Stroke Range (es.bucktooth035, EroScripts #514 / #516,
+// 2026-12-10): X's finisher and Z's pattern are squashed into it like the
+// video's script, at the press and when parked after the video; a range
+// changed after the upload is a different pattern, so it goes up at the press.
+describe('the Autoblow Stroke Range on X and Z', () => {
+  const RANGE = { min: 20, max: 80 };
+  const lastUp = () => JSON.parse(abm.uploaded.at(-1));
+  const spread = (actions) => [Math.min(...actions.map((x) => x.pos)), Math.max(...actions.map((x) => x.pos))];
+
+  describe('at the press', () => {
+    beforeEach(() => build());
+
+    it('X held: the finisher that goes up is squashed into 20-80, its timings as before', async () => {
+      await playAlpha();
+      configureX();
+      app._settingsMap.set('autoblow.range', RANGE);
+      app._onOrgasmHold(true);
+      await settle();
+      expect(sent).toEqual(['upload:other', 'start@0']);
+      expect(spread(lastUp().actions)).toEqual([20, 80]);
+      expect(lastUp().actions.map((x) => x.at)).toEqual(JSON.parse(tileFinisherContent(FINISHER)).actions.map((x) => x.at));
+      app._onOrgasmHold(false);
+      await settle();
+    });
+
+    it('X with the range and Output Limits: squashed, then clamped (floor 30 holds)', async () => {
+      await playAlpha();
+      configureX();
+      app._settingsMap.set('autoblow.range', RANGE);
+      // The harness's _cutoffFromSettings is a stub (null); this one is the app's answer for a 30-100 limit.
+      app._cutoffFromSettings = (key) => (key === 'autoblow' ? { min: 30, max: 100 } : null);
+      app._onOrgasmHold(true);
+      await settle();
+      expect(spread(lastUp().actions)).toEqual([30, 80]);
+      app._onOrgasmHold(false);
+      await settle();
+    });
+
+    it('no range: the finisher goes up exactly as before', async () => {
+      await playAlpha();
+      configureX();
+      app._onOrgasmHold(true);
+      await settle();
+      expect(sent).toEqual(['upload:FIN', 'start@0']);
+      app._onOrgasmHold(false);
+      await settle();
+    });
+  });
+
+  describe('parked after the video', () => {
+    beforeEach(() => build({ parking: true }));
+
+    async function playParkedWithRange() {
+      configureX();
+      usePattern();
+      app._settingsMap.set('autoblow.range', RANGE);
+      video.duration = 120;
+      await playAlpha();
+      return { up: JSON.parse(abm.uploaded.at(-1)), slots: ab._parked };
+    }
+
+    it('the parked finisher and pattern are squashed; X then starts on it with no upload', async () => {
+      const { up, slots } = await playParkedWithRange();
+      const fin = up.actions.filter((x) => x.at >= slots.orgasm.startMs && x.at < slots.orgasm.startMs + slots.orgasm.lengthMs);
+      expect(spread(fin)).toEqual([20, 80]);
+      const edge = up.actions.filter((x) => x.at >= slots.edge.startMs && x.at < slots.edge.startMs + slots.edge.lengthMs);
+      expect(Math.min(...edge.map((x) => x.pos))).toBeGreaterThanOrEqual(20);
+      expect(Math.max(...edge.map((x) => x.pos))).toBeLessThanOrEqual(80);
+      app._onOrgasmHold(true);
+      await settle();
+      expect(sent).toEqual([`start@${slots.orgasm.startMs}`]);
+      app._onOrgasmHold(false);
+      await settle();
+      expect(sent.some((x) => x.startsWith('upload'))).toBe(false);
+    });
+
+    it('the range changed after the upload: the parked finisher is not this one, so X uploads it squashed into the new range', async () => {
+      await playParkedWithRange();
+      app._settingsMap.set('autoblow.range', { min: 40, max: 60 });
+      app._onOrgasmHold(true);
+      await settle();
+      expect(sent[0]).toBe('upload:other');
+      expect(spread(JSON.parse(abm.uploaded.at(-1)).actions)).toEqual([40, 60]);
+      app._onOrgasmHold(false);
+      await settle();
+    });
   });
 });

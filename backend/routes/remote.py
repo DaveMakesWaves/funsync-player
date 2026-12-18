@@ -30,9 +30,40 @@ from routes.media import (
     bump_rescan_request,
     TAG_FACETS,
     _path_to_id,
+    OVER_CAP_SPEEDS,
+    _is_over_cap,
+    request_speed_shares,
 )
 
 router = APIRouter()
+
+
+def _non_negative_int(value) -> int:
+    """A count or a time in ms as the phone reads it: a whole number >= 0, else 0."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return 0
+    try:
+        n = int(value)
+    except (ValueError, OverflowError):
+        return 0
+    return n if n > 0 else 0
+
+
+def _over_cap_out(value):
+    """The device-speed shares (permille per speed) when whole, else None."""
+    if not _is_over_cap(value):
+        return None
+    return {str(cap): int(value[str(cap)]) for cap in OVER_CAP_SPEEDS}
+
+
+@router.post("/speed-shares")
+def remote_speed_shares():
+    """The phone's Device speed filter turned on: work out the shares for the
+    registered scripts that have none yet, as the desktop's own filter asks
+    (POST /api/media/speed-shares). Takes nothing from the caller (no path, no
+    URL), so it is open to the LAN like the rest of /api/remote; /videos
+    carries the shares as they come."""
+    return request_speed_shares()
 
 # Changes on every app start, appended to the stream URLs the remote uses.
 #
@@ -191,6 +222,18 @@ async def list_videos():
             # Disabled on the desktop (zaikechi #381): shown dimmed, never in
             # the phone's Play all, Shuffle or Up Next.
             "disabled": v.get("disabled") is True,
+            # 2026-12-10, for the phone's sorts and filters (desktop parity):
+            # times played (Most Played), when FunSync first saw the video and
+            # when anything about it last changed (Added to library, Last
+            # updated; 0 = not known, then the file's date), whether an
+            # EroScripts post is linked (the desktop decides it, as its own
+            # filter does), and the device-speed shares (Device speed; null
+            # until worked out: POST /api/remote/speed-shares).
+            "playCount": _non_negative_int(v.get("playCount")),
+            "addedAt": _non_negative_int(v.get("addedAt")),
+            "updatedAt": _non_negative_int(v.get("updatedAt")),
+            "hasPost": v.get("hasPost") is True,
+            "overCap": _over_cap_out(v.get("overCap")),
         })
     out.sort(key=lambda v: v["name"].lower())
     return {"videos": out}

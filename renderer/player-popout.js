@@ -18,7 +18,7 @@ import { localizeChordPart } from './js/keyboard-help.js';
 import { targetOwnsKey } from './js/keyboard.js';
 import { isStopAllKey } from './js/stop-all-key.js';
 import { playedSeconds, isAudioPath } from './js/video-load-check.js';
-import { setPlayerAudioTile } from './js/player-audio-tile.js';
+import { setPlayerAudioTile, setPlayerAudioVisualiserStyle } from './js/player-audio-tile.js';
 import { setEdgeCarryNotice } from './js/edge-hold-carry.js';
 import { isPictureStarved, ProgressWatch } from './js/playback-stall.js';
 import { showUpdateAvailableToast, showUpdateReadyToast } from './js/update-toasts.js';
@@ -37,7 +37,7 @@ import {
   INITIAL_STATE, LOAD_VIDEO, SEEK, SET_PLAY_STATE, SET_RATE, SET_VOLUME, SET_LOOP,
   HEATMAP, CHAPTERS, VARIANTS, SWITCH_VARIANT, QUEUE_STATE, LOAD_PREV, LOAD_NEXT,
   UP_NEXT, UP_NEXT_ACTION, THEME, LOCALE, READY, TIME_TICK, VIDEO_EVENT, VIDEO_META,
-  SET_INLINE_VIZ, INLINE_VIZ_STATE, ORGASM_HOLD, EDGE_HOLD, EDGE_NOTICE, SUBTITLE, STOP_ALL, makeMessage, classifyMessage,
+  SET_INLINE_VIZ, INLINE_VIZ_STATE, ORGASM_HOLD, EDGE_HOLD, EDGE_NOTICE, SUBTITLE, STOP_ALL, SET_AUDIO_VIZ_STYLE, makeMessage, classifyMessage,
 } from './js/player-popout-protocol.js';
 
 try { installConsoleForwarding(); } catch { /* non-fatal */ }
@@ -59,6 +59,9 @@ let inlineViz = null;
 // TL/HM state seeded from INITIAL_STATE; the pop-out has no settings store,
 // so main persists the flags (SET_INLINE_VIZ) and both windows stay in step.
 const _vizState = { timeline: false, heatmap: false };
+// The audio tile's visualiser style (right-click on the tile, 2026-12-15): main's setting, seeded from INITIAL_STATE;
+// a pick here goes up to main (SET_AUDIO_VIZ_STYLE) to be saved, a pick in main comes down the same way.
+let _audioVizStyle = 'strip';
 let upNextCard = null;
 let _backendPort = null;
 // Metadata for the up-next card the engine (in main) last asked us to show.
@@ -723,7 +726,11 @@ function loadVideo({ src, timeMs, autoplay, title }) {
   if (!src || !videoPlayer) return;
   // An audio file: the audio tile, as the main player shows it (S033).
   setPlayerAudioTile(document.getElementById('video-wrapper'),
-    isAudioPath(decodeURIComponent(String(src).split(/[?#]/)[0])) ? (title || decodeURIComponent(String(src).split('/').pop())) : null);
+    isAudioPath(decodeURIComponent(String(src).split(/[?#]/)[0])) ? (title || decodeURIComponent(String(src).split('/').pop())) : null,
+    {
+      style: _audioVizStyle,
+      onStyleChange: (style) => { _audioVizStyle = style; send(makeMessage(SET_AUDIO_VIZ_STYLE, { style })); },
+    });
   _hasVideo = true;
   if (loadingEl) loadingEl.hidden = true;
   containerEl.hidden = false;
@@ -862,11 +869,19 @@ function onMessage(payload) {
       applyStyle(payload.uiStyle); applyPopoutSeason(payload.season);
       if (typeof payload.backendPort === 'number') _backendPort = payload.backendPort;
       _applyInlineVizState(payload.inlineViz);
+      if (typeof payload.audioVisualiser === 'string') _audioVizStyle = payload.audioVisualiser;
       if (payload.locale) setLocale(payload.locale).then(() => { _i18nReady = true; render(); });
       else render();
       if (payload.video) loadVideo(payload.video);
       break;
     case LOAD_VIDEO: loadVideo(payload); break;
+    case SET_AUDIO_VIZ_STYLE:
+      // picked in the main window's audio tile: this tile follows, and the next file keeps it
+      if (typeof payload.style === 'string') {
+        _audioVizStyle = payload.style;
+        setPlayerAudioVisualiserStyle(document.getElementById('video-wrapper'), payload.style);
+      }
+      break;
     case EDGE_NOTICE: setEdgeCarryNotice(document.getElementById('video-wrapper'), payload?.text || null); break;
     case SEEK: try { video.currentTime = (payload.timeMs || 0) / 1000; } catch { /* ignore */ } break;
     case SET_PLAY_STATE: if (payload.paused) video.pause(); else video.play().catch(() => {}); break;

@@ -50,6 +50,7 @@ const DELETE_REASON_KEYS = Object.freeze({
 });
 import { dedupeThumbRequest } from '../js/thumb-inflight.js';
 import { createFallbackGate } from '../js/thumb-fallback-gate.js';
+import { afterBackendReady } from '../js/after-backend-ready.js';
 import { computeBins, queueRenderBins } from '../js/heatmap-strip.js';
 import { buildFolderIndex, descendantsOf, breadcrumbOf } from '../js/folder-index.js';
 import { canonicalPath, commonAncestorOfFiles, pathToFileURL } from '../js/path-utils.js';
@@ -60,6 +61,8 @@ import {
   resolveActiveConfig,
 } from '../js/association-shape.js';
 import { planAssociationRehome } from '../js/association-rehome.js';
+import { isAppleDoubleName } from '../js/apple-double.js';
+import { EDIT_KEYS, videoDataSignature, scriptPathsOf, applyLibraryTimes } from '../js/library-times.js';
 import { handMadeSlots, associationSlots, eroscriptsRecordForTags } from '../js/video-options-model.js';
 import { noticeUnreadableScript } from '../js/script-access-notice.js';
 import { record, mark } from '../js/startup-timer.js';
@@ -70,7 +73,7 @@ import {
   LibraryTagIndex, TAG_DATA_KEYS, TAG_FILTER_FACETS, SOURCE_FACET,
   emptyTagFilter, tagFilterActive, applyTagFilter, facetRows, subTagNoteText,
   TAG_FILTER_MODES, tagFilterMode,
-  POST_FILTERS, TAGGED_FILTERS, normalizeChoice, applyPostFilter, applyTaggedFilter,
+  POST_FILTERS, TAGGED_FILTERS, normalizeChoice, applyPostFilter, applyTaggedFilter, videoHasPost,
 } from '../js/library-tag-filter.js';
 import { TagInput } from './tag-input.js';
 import { scriptMetaMap, scriptMetaVersion, onScriptMetaChanged, getScriptMeta } from '../js/script-meta-store.js';
@@ -541,6 +544,18 @@ export class Library {
       this._snapshotListenerAttached = true;
     }
 
+    // An edit to a video's own data (tags, pairing, categories...) is its
+    // "Last updated" (2026-12-10): checked a moment after the last change.
+    if (!this._timesListenerAttached) {
+      eventBus.on('settings:changed', ({ path } = {}) => {
+        if (EDIT_KEYS.includes(path) || path === 'library') this._scheduleTimesCheck?.();
+        // The phone's Most Played follows new plays.
+        if (path === 'library.playCounts') this._schedulePlayCountRegister?.();
+      });
+      eventBus.on('category:changed', () => this._scheduleTimesCheck?.());
+      this._timesListenerAttached = true;
+    }
+
     // Resolve which directories to scan — all enabled sources, excluding unavailable (disconnected drives).
     // `library.directory` is a legacy singleton setting that app.js migrates into `library.sources` on
     // startup, so there's no need to fall back to it here.
@@ -845,6 +860,7 @@ export class Library {
         <button class="library__selection-action" data-action="playlist">${this._escapeHtml(t('library.addToPlaylist'))}</button>
         <button class="library__selection-action" data-action="category">${this._escapeHtml(t('library.assignCategory'))}</button>
         <button class="library__selection-action" data-action="tags">${this._escapeHtml(t('library.bulkTagsButton'))}</button>
+        <button class="library__selection-action" data-action="tagqueue">${this._escapeHtml(t('library.tagQueueButton'))}</button>
         <button class="library__selection-action" data-action="collection">${this._escapeHtml(t('library.addToCollection'))}</button>
         <button class="library__selection-action" data-action="script">${this._escapeHtml(t('library.assignScriptBulk'))}</button>
         <button class="library__selection-action" data-action="vrtype">${this._escapeHtml(t('library.vrType'))}</button>
@@ -984,6 +1000,8 @@ export class Library {
       .addEventListener('click', () => this._bulkAssignCategory());
     this._container.querySelector('[data-action="tags"]')
       .addEventListener('click', () => this._bulkEditTags());
+    this._container.querySelector('[data-action="tagqueue"]')
+      ?.addEventListener('click', () => this._openTagQueue?.());
     this._container.querySelector('[data-action="collection"]')
       .addEventListener('click', () => this._bulkAddToCollection());
     this._container.querySelector('[data-action="vrtype"]')
@@ -1427,12 +1445,78 @@ export class Library {
         // A carried-over date is not this scan's: unknown, like a failed stat.
         for (const v of carriedDates) v.dateAdded = 0;
       }
-      if (String(this._sortKey || '').startsWith('dateAdded:') && !this._scanning) this._applyFilters();
+      // When each was first seen and last changed (Added to library / Last
+      // updated, 2026-12-10): before the redraw and the registration below.
+      await this._fillLibraryTimes?.(scanned, { full: true });
+      if (/^(dateAdded|addedAt|updatedAt):/.test(String(this._sortKey || '')) && !this._scanning) this._applyFilters();
       this._registerWithBackend();
       this._scheduleSnapshotSave();
       eventBus.emit('library:stats', { count: scanned.length });
     })();
     return fill.done;
+  }
+
+  /**
+   * "Added to library" and "Last updated" (Xai; Dave 2026-12-10): main's
+   * library-times.js records when each video was first seen and when its own
+   * data last changed (a new signature, renderer/js/library-times.js), and
+   * answers its scripts' newest date; each video gets `addedAt` and
+   * `updatedAt`. `full`: the library's whole scan (records new videos);
+   * otherwise only the signatures are checked (an edit). Resolves to whether
+   * the dates came in; never rejects.
+   */
+  async _fillLibraryTimes(videos, { full = true } = {}) {
+    const api = window.funsync;
+    if (typeof api?.libraryTimes !== 'function') return false;
+    const list = (Array.isArray(videos) ? videos : this._videos || []).filter((v) => v && !v._stream && typeof v.path === 'string');
+    if (list.length === 0) return false;
+    const get = (k) => this._settings.get(`library.${k}`) || {};
+    const data = {
+      userTags: get('userTags'), hiddenTags: get('hiddenTags'), scriptTags: get('scriptTags'),
+      associations: get('associations'), subtitleAssociations: get('subtitleAssociations'),
+      manualVariants: get('manualVariants'), customThumbnails: get('customThumbnails'),
+      vrFormat: get('vrFormat'), manualVRType: get('manualVRType'), disabledVideos: get('disabledVideos'),
+      preferredVariants: get('preferredVariants'),
+      categoriesOf: (p) => (typeof this._settings.getVideoCategories === 'function' ? this._settings.getVideoCategories(p) || [] : []),
+    };
+    const sources = (this._settings.get('library.sources') || []).filter((s) => s && s.enabled !== false && typeof s.path === 'string' && s.path);
+    const failed = new Set([...(this._failedScanPaths || []), ...(this._unavailablePaths || [])].map((p) => canonicalPath(p)));
+    const configuredRoots = sources.map((s) => s.path);
+    const scannedRoots = configuredRoots.filter((r) => !failed.has(canonicalPath(r)));
+    let times = null;
+    try {
+      times = await api.libraryTimes({
+        videos: list.map((v) => ({ path: v.path, sig: videoDataSignature(v, data), scripts: scriptPathsOf(v) })),
+        configuredRoots, scannedRoots, full,
+      });
+    } catch (err) {
+      console.warn('[Library] reading the added / updated dates failed:', err?.message || err);
+      return false;
+    }
+    applyLibraryTimes(list, times);
+    return true;
+  }
+
+  /** An edit to a video's data: its "Last updated" is checked a moment after the last change. */
+  _scheduleTimesCheck() {
+    if (this._timesCheckTimer) clearTimeout(this._timesCheckTimer);
+    this._timesCheckTimer = setTimeout(async () => {
+      this._timesCheckTimer = null;
+      if (!this._videos?.length || this._scanning) return;
+      const ok = await this._fillLibraryTimes(this._videos, { full: false });
+      if (!ok) return;
+      if (/^updatedAt:/.test(String(this._sortKey || '')) && !this._scanning) this._applyFilters();
+      this._registerWithBackend();
+    }, 1500);
+  }
+
+  /** A new play: the phone's Most Played follows (one registration a little later, not one per play). */
+  _schedulePlayCountRegister() {
+    if (this._playCountRegisterTimer) clearTimeout(this._playCountRegisterTimer);
+    this._playCountRegisterTimer = setTimeout(() => {
+      this._playCountRegisterTimer = null;
+      if (this._videos?.length && !this._scanning) this._registerWithBackend();
+    }, 10000);
   }
 
   /**
@@ -2451,7 +2535,7 @@ export class Library {
     // is also empty (upstream will own that state).
     if (items.length === 0 && this._videos && this._videos.length > 0) {
       const filtersActive = !!this._searchQuery || this._activeTab === 'unmatched' || this._activeTab === 'scripts' || (this._vrFilter && this._vrFilter !== 'all')
-        || (this._mediaFilter && this._mediaFilter !== 'all')
+        || (this._mediaFilter && this._mediaFilter !== 'all') || (this._typeFilter && this._typeFilter !== 'all')
         || tagFilterActive(this._tagFilter) || this._stashFilterOn() || speedFitActive(this._speedFit)
         || normalizeChoice(this._postFilter, POST_FILTERS) !== 'any' || normalizeChoice(this._taggedFilter, TAGGED_FILTERS) !== 'any';
       const empty = document.createElement('div');
@@ -3076,8 +3160,9 @@ export class Library {
     // Preserve _currentFolderPath across toggles — but only if the path still
     // exists in the current folder index (it may have been removed by a rescan
     // after a source change).
+    const index = this._activeFolderIndex?.() ?? this._folderIndex;
     if (this._folderBrowse && this._currentFolderPath &&
-        this._folderIndex && !this._folderIndex.has(this._currentFolderPath)) {
+        index && !index.has(this._currentFolderPath)) {
       this._currentFolderPath = null;
     }
     const btnFolder = this._container?.querySelector('.view-toggle--folder');
@@ -3115,8 +3200,10 @@ export class Library {
     root.addEventListener('click', () => this._navigateToFolder(null));
     crumb.appendChild(root);
 
-    const trail = this._currentFolderPath && this._folderIndex
-      ? breadcrumbOf(this._folderIndex, this._currentFolderPath)
+    // The scripts' own folders under the Scripts filter (forum #523).
+    const index = this._activeFolderIndex?.() ?? this._folderIndex;
+    const trail = this._currentFolderPath && index
+      ? breadcrumbOf(index, this._currentFolderPath)
       : [];
     for (const hop of trail) {
       const sep = document.createElement('span');
@@ -3243,6 +3330,10 @@ export class Library {
   static _SORT_OPTIONS = [
     { value: 'name',      defaultDir: 'asc' },
     { value: 'filePath',  defaultDir: 'asc' },
+    // Added to library (first seen) and Last updated (Xai; Dave 2026-12-10):
+    // next to the file's own date, which they fall back to when not known.
+    { value: 'addedAt',   defaultDir: 'desc' },
+    { value: 'updatedAt', defaultDir: 'desc' },
     { value: 'dateAdded', defaultDir: 'desc' },
     { value: 'playCount', defaultDir: 'desc' },
     { value: 'duration',  defaultDir: 'asc' },
@@ -3261,6 +3352,10 @@ export class Library {
     'filePath:desc': 'library.sortFilePathDesc',
     'playCount:desc': 'library.sortPlayCountDesc',
     'playCount:asc': 'library.sortPlayCountAsc',
+    'addedAt:desc': 'library.sortAddedAtDesc',
+    'addedAt:asc': 'library.sortAddedAtAsc',
+    'updatedAt:desc': 'library.sortUpdatedAtDesc',
+    'updatedAt:asc': 'library.sortUpdatedAtAsc',
     'dateAdded:desc': 'library.sortDateAddedDesc',
     'dateAdded:asc': 'library.sortDateAddedAsc',
     'duration:asc': 'library.sortDurationAsc',
@@ -3601,6 +3696,11 @@ export class Library {
       this._filterField('vr', t('library.filterVR'), [
         ['all', all], ['vr', t('library.filterVROnly')], ['flat', t('library.filterNonVR')],
       ], (val) => { this._vrFilter = val; this._filterChanged(); }),
+      // Videos or audio files (Dave 2026-12-15: "why is there no way to filter by audio?"): by the file's
+      // extension, as the player decides to show its audio tile (isAudioPath). Session-only, as every filter.
+      this._filterField('type', t('library.filterType'), [
+        ['all', all], ['video', t('library.filterTypeVideo')], ['audio', t('library.filterTypeAudio')],
+      ], (val) => { this._typeFilter = val; this._filterChanged(); }),
     );
     // Where it plays from (2026-11-23): only once there are saved streams.
     if ((this._settings.get(SETTING_STREAMS) || []).length) {
@@ -3690,6 +3790,7 @@ export class Library {
     const values = {
       tab: [this._activeTab || 'all', 'all'],
       vr: [this._vrFilter || 'all', 'all'],
+      type: [this._typeFilter || 'all', 'all'],
       media: [this._mediaFilter || 'all', 'all'],
       post: [normalizeChoice(this._postFilter, POST_FILTERS), 'any'],
       tagged: [normalizeChoice(this._taggedFilter, TAGGED_FILTERS), 'any'],
@@ -3700,11 +3801,26 @@ export class Library {
       category: [tags.categories[0] ?? '', ''],
       source: [tags.sources[0] ?? '', ''],
     };
+    // Under Scripts only Match status applies (T1): the rest are greyed and
+    // take no input, their choices kept for the video tabs.
+    const scripts = this._activeTab === 'scripts';
     for (const sel of pop.querySelectorAll('select[data-filter-select]')) {
-      const v = values[sel.dataset.filterSelect];
+      const key = sel.dataset.filterSelect;
+      const off = scripts && key !== 'tab';
+      sel.disabled = off;
+      sel.closest('.library__filter')?.classList.toggle('library__filter--na', off);
+      const v = values[key];
       if (!v) continue;
       if (sel.value !== String(v[0])) sel.value = String(v[0]);
-      sel.classList.toggle('es-tool__select--set', String(v[0]) !== String(v[1]));
+      sel.classList.toggle('es-tool__select--set', !off && String(v[0]) !== String(v[1]));
+    }
+    for (const el of pop.querySelectorAll('.library__filter:not([data-filter="tab"]) input, .library__picker-section--tags')) {
+      if (el.matches('.library__picker-section--tags')) {
+        el.toggleAttribute('inert', scripts);
+        el.classList.toggle('library__filter--na', scripts);
+      } else {
+        el.disabled = scripts;
+      }
     }
     const deviceOn = !!speed.device;
     for (const el of pop.querySelectorAll('.library__filter--speedfit-more')) el.hidden = !deviceOn;
@@ -4515,18 +4631,20 @@ export class Library {
   }
 
   _renderFilterChipsInner(container) {
+    const { state, defaults, extra } = this._activeFilterSet();
     renderFilterChips({
       container,
-      state: { tab: this._activeTab, vr: this._vrFilter || 'all', media: this._mediaFilter || 'all' },
-      defaults: { tab: 'all', vr: 'all', media: 'all' },
+      state,
+      defaults,
       labels: {
         tab: { matched: t('library.filterMatched'), unmatched: t('library.filterUnmatched'), scripts: t('library.filterScripts') },
         vr:  { vr: t('library.filterVROnly'), flat: t('library.filterNonVR') },
+        type: { video: t('library.filterTypeVideo'), audio: t('library.filterTypeAudio') },
         media: { local: t('library.streams.filterLocal'), streams: t('library.streams.filterStreams') },
       },
       // One chip per value of the Stash filter (`stash-rating`,
       // `stash-organized`), then of the Tags filter (keyed `tag:<key>`, ...).
-      extra: [...this._postTaggedChips(), ...this._stashChips(), ...this._speedFitChips(), ...this._tagChips()],
+      extra,
       iconFactory: (_name, size) => icon(X, { width: size, height: size }),
       onRemove: (key) => {
         if (key === 'speed-fit') {
@@ -4557,6 +4675,8 @@ export class Library {
           return;
         } else if (key === 'vr') {
           this._vrFilter = 'all';
+        } else if (key === 'type') {
+          this._typeFilter = 'all';
         } else if (key === 'media') {
           this._mediaFilter = 'all';
         }
@@ -4569,15 +4689,30 @@ export class Library {
     });
   }
 
+  /**
+   * The filters that filter what is listed: the chips and the badge show
+   * these. Under Match status = Scripts only the tab does: VR, Type, where it
+   * plays from, post, tagged, device speed, Stash and Tags are about videos
+   * (test run 2026-12-18 T1: an Audio chip stayed and was counted over the
+   * scripts). The choices are kept, and come back with a video tab.
+   */
+  _activeFilterSet() {
+    if (this._activeTab === 'scripts') {
+      return { state: { tab: 'scripts' }, defaults: { tab: 'all' }, extra: [] };
+    }
+    return {
+      state: { tab: this._activeTab, vr: this._vrFilter || 'all', type: this._typeFilter || 'all', media: this._mediaFilter || 'all' },
+      defaults: { tab: 'all', vr: 'all', type: 'all', media: 'all' },
+      extra: [...this._postTaggedChips(), ...this._stashChips(), ...this._speedFitChips(), ...this._tagChips()],
+    };
+  }
+
   /** Update the count badge on the Filters trigger. */
   _updateFiltersBadge() {
     const badge = this._container?.querySelector('#library-filters-badge');
     if (!badge) return;
-    const n = countActiveFilters(
-      { tab: this._activeTab, vr: this._vrFilter || 'all', media: this._mediaFilter || 'all' },
-      { tab: 'all', vr: 'all', media: 'all' },
-      [...this._postTaggedChips(), ...this._stashChips(), ...this._speedFitChips(), ...this._tagChips()],
-    );
+    const { state, defaults, extra } = this._activeFilterSet();
+    const n = countActiveFilters(state, defaults, extra);
     if (n > 0) { badge.textContent = String(n); badge.hidden = false; }
     else { badge.hidden = true; }
   }
@@ -4653,7 +4788,7 @@ export class Library {
     if (this._searchGlobalOverride) {
       label.textContent = t('library.searchEverywhere');
     } else {
-      const folderLabel = this._folderIndex?.get(this._currentFolderPath)?.label
+      const folderLabel = (this._activeFolderIndex?.() ?? this._folderIndex)?.get(this._currentFolderPath)?.label
         || this._currentFolderPath.split('/').pop()
         || 'current folder';
       label.textContent = t('library.searchingIn', { folder: folderLabel });
@@ -4702,10 +4837,11 @@ export class Library {
 
     const inFlatView = !this._folderBrowse
       || (this._folderBrowse && this._searchGlobalOverride && !!this._searchQuery);
+    const index = this._activeFolderIndex?.() ?? this._folderIndex;
     const scoped = inFlatView
       && !!this._currentFolderPath
-      && this._folderIndex?.has(this._currentFolderPath)
-      && !this._folderIndex.get(this._currentFolderPath).isSourceRoot;
+      && index?.has(this._currentFolderPath)
+      && !index.get(this._currentFolderPath).isSourceRoot;
 
     if (!scoped) {
       pill.hidden = true;
@@ -4715,7 +4851,7 @@ export class Library {
     pill.hidden = false;
     pill.innerHTML = '';
 
-    const node = this._folderIndex.get(this._currentFolderPath);
+    const node = index.get(this._currentFolderPath);
     const label = document.createElement('span');
     label.className = 'library__folder-scope-label';
     const folder = node?.label || this._currentFolderPath.split('/').pop() || 'current folder';
@@ -4966,7 +5102,8 @@ export class Library {
     info.appendChild(title);
     const sub = document.createElement('div');
     sub.className = 'library__folder-count';
-    sub.textContent = t('library.videoCount', { count }); // in the language chosen (B102)
+    // in the language chosen (B102); scripts under the Scripts filter (forum #523)
+    sub.textContent = t(this._countKey(), { count });
     info.appendChild(sub);
     card.appendChild(info);
 
@@ -5004,7 +5141,7 @@ export class Library {
       return;
     }
 
-    const firstFour = descendantsOf(this._folderIndex, node.path).slice(0, 4);
+    const firstFour = descendantsOf(this._activeFolderIndex?.() ?? this._folderIndex, node.path).slice(0, 4);
     const cached = firstFour.map(v => thumbCache.get(v.path, 0));
     const n = cached.filter(Boolean).length;
 
@@ -5050,15 +5187,19 @@ export class Library {
     const menu = document.createElement('div');
     menu.className = 'library__kebab-menu';
 
-    const pinItem = document.createElement('button');
-    pinItem.className = 'library__kebab-menu-item';
-    pinItem.textContent = t('library.pinAsCollection');
-    pinItem.addEventListener('click', (e) => {
-      e.stopPropagation();
-      this._closeMenu();
-      this._pinFolderAsCollection(node);
-    });
-    menu.appendChild(pinItem);
+    // A collection holds videos: a folder of scripts (the Scripts filter,
+    // forum #523) has none to pin.
+    if (this._activeTab !== 'scripts') {
+      const pinItem = document.createElement('button');
+      pinItem.className = 'library__kebab-menu-item';
+      pinItem.textContent = t('library.pinAsCollection');
+      pinItem.addEventListener('click', (e) => {
+        e.stopPropagation();
+        this._closeMenu();
+        this._pinFolderAsCollection(node);
+      });
+      menu.appendChild(pinItem);
+    }
 
     const selectItem = document.createElement('button');
     selectItem.className = 'library__kebab-menu-item';
@@ -5084,8 +5225,10 @@ export class Library {
   }
 
   _selectAllInFolder(node) {
-    if (!node || !this._folderIndex) return;
-    const videos = descendantsOf(this._folderIndex, node.path);
+    // Under the Scripts filter, the folder's scripts (forum #523).
+    const index = this._activeFolderIndex?.() ?? this._folderIndex;
+    if (!node || !index) return;
+    const videos = descendantsOf(index, node.path);
     if (videos.length === 0) return;
 
     // Enter select mode if not already in it
@@ -6398,6 +6541,9 @@ export class Library {
    */
   _isProvablyGone(absPath) {
     if (!absPath) return false;
+    // A macOS `._` file is left out of the scan on purpose (PR #5), so its
+    // absence from the results says nothing about the disk.
+    if (isAppleDoubleName(absPath)) return false;
     const roots = this._scannedSourceRoots;
     if (!roots || roots.length === 0) return false;
     if (this._isUnderUnavailableSource(absPath)) return false;
@@ -8877,6 +9023,46 @@ export class Library {
     }
   }
 
+  /**
+   * Likely pairs (pallokala2 #508): pair each video with its script, as
+   * Associate does (a hand-made single pairing; the other slots kept), in
+   * ONE settings write. Returns what Undo needs: each video's entry before.
+   * @param {Array<{videoPath: string, scriptPath: string}>} pairs
+   */
+  applyLikelyPairs(pairs) {
+    const list = (Array.isArray(pairs) ? pairs : []).filter((p) => p && typeof p.videoPath === 'string' && typeof p.scriptPath === 'string');
+    if (list.length === 0) return null;
+    const associations = { ...(this._settings.get('library.associations') || {}) };
+    const before = {};
+    for (const { videoPath, scriptPath } of list) {
+      before[videoPath] = Object.prototype.hasOwnProperty.call(associations, videoPath) ? structuredClone(associations[videoPath]) : undefined;
+      const entry = normalizeAssociation(associations[videoPath]);
+      associations[videoPath] = buildAssociationEntry('single', scriptPath, entry.multi, entry.custom);
+    }
+    this._settings.set('library.associations', associations);
+    const paired = new Set(list.map((p) => p.scriptPath));
+    for (const { videoPath, scriptPath } of list) {
+      const video = (this._videos || []).find((v) => v.path === videoPath);
+      if (video) this._syncVideoStateForActive?.(video, 'single', scriptPath);
+    }
+    this._unmatchedFunscripts = (this._unmatchedFunscripts || []).filter((fs) => !paired.has(fs.path));
+    if (!this._scanning) this._applyFilters?.();
+    this._registerWithBackend?.();
+    return { before };
+  }
+
+  /** Undo applyLikelyPairs: each video's entry exactly as it was (none: removed); then a rescan settles the list. */
+  undoLikelyPairs(token) {
+    if (!token || !token.before) return;
+    const associations = { ...(this._settings.get('library.associations') || {}) };
+    for (const [videoPath, entry] of Object.entries(token.before)) {
+      if (entry === undefined) delete associations[videoPath];
+      else associations[videoPath] = entry;
+    }
+    this._settings.set('library.associations', associations);
+    this.ensureScanned?.({ forceRescan: true })?.catch?.(() => {});
+  }
+
   async _applyAssociation(video, cardEl, fsPath, fsName) {
     // Save in settings — preserve other slots, just flip active + single.
     const associations = this._settings.get('library.associations') || {};
@@ -8944,11 +9130,28 @@ export class Library {
     this._applyFilters();
   }
 
+  /**
+   * The count line's words for what is listed (test run 2026-12-18 T3: the
+   * Audio type said "1 video"): scripts under Scripts, audio files under
+   * Type = Audio, videos otherwise. `suffix` '' or 'Filtered'.
+   */
+  _countKey(suffix = '') {
+    const what = this._activeTab === 'scripts' ? 'script'
+      : this._typeFilter === 'audio' ? 'audio' : 'video';
+    return `library.${what}Count${suffix}`;
+  }
+
   _switchTab(tab) {
     if (this._activeTab === tab) return;
     const crossesScripts = (tab === 'scripts') !== (this._activeTab === 'scripts');
     this._activeTab = tab;
     if (crossesScripts && this._selectMode) this._exitSelectMode();
+    // The scripts' folders and the videos' each keep their place (forum #523).
+    if (crossesScripts) {
+      this._swapFolderTree?.(tab === 'scripts');
+      this._settleScriptFolder?.();
+      this._renderBreadcrumb();
+    }
 
     // The Filters' Match status shows it (if the picker is rendered: it
     // may not exist in early lifecycle paths).
@@ -9015,8 +9218,15 @@ export class Library {
    */
   _clearAllFilters() {
     this._searchQuery = '';
+    // Out of Scripts: back to the video folder you were in (forum #523).
+    if (this._activeTab === 'scripts') {
+      this._activeTab = 'all';
+      this._swapFolderTree?.(false);
+      this._renderBreadcrumb?.();
+    }
     this._activeTab = 'all';
     this._vrFilter = 'all';
+    this._typeFilter = 'all';
     this._mediaFilter = 'all';
     this._searchGlobalOverride = false;
     // The Tags filter, Stash's, the device-speed one (forum #486), and the
@@ -9126,6 +9336,9 @@ export class Library {
       const vrOf = (v) => isVRVideo(v._stream ? { ...v, path: v.name } : v);
       if (this._vrFilter === 'vr') out = out.filter(vrOf);
       else if (this._vrFilter === 'flat') out = out.filter(v => !vrOf(v));
+      const audioOf = (v) => isAudioPath(v._stream ? v.name : v.path);
+      if (this._typeFilter === 'audio') out = out.filter(audioOf);
+      else if (this._typeFilter === 'video') out = out.filter((v) => !audioOf(v));
       if (this._mediaFilter === 'streams') out = out.filter((v) => v._stream);
       else if (this._mediaFilter === 'local') out = out.filter((v) => !v._stream);
       // Stash: before the duplicate-name collapse too (a link is per path).
@@ -9176,6 +9389,9 @@ export class Library {
     const countEl = this._container.querySelector('.library__video-count');
 
     // Keep the search-scope + folder-scope pills in sync with current state.
+    // Under Scripts, a folder with none left in it (Unassigned / All, a
+    // rescan) gives way to the nearest one above (forum #523).
+    this._settleScriptFolder?.();
     this._updateSearchScope();
     this._updateFolderScope();
     this._updateRelevanceHint();
@@ -9184,23 +9400,31 @@ export class Library {
     // Also taken when folder view is on but the user escaped search scope via
     // the "Search everywhere" pill — render a flat matching list until they
     // clear the query or flip the pill back.
-    // Scripts (2026-11-26): the scripts no video uses, flat (no folders), by
-    // name; the search finds them by name and path. Collections, VR, streams,
-    // Stash and tags are about videos and do not apply.
+    // Scripts (2026-11-26): the scripts no video uses, by name; the search
+    // finds them by name and path. Collections, VR, streams, Stash and tags
+    // are about videos and do not apply. Folder view browses the scripts'
+    // own folders (powerkool, forum #523: "navigate to that folder to find
+    // the scripts that intentionally have no video"); flat view lists them
+    // all, or the folder you were in, as it does for videos.
     if (this._activeTab === 'scripts') {
       const all = this._scriptsScope === 'all' ? this._allScriptItems() : this._scriptItems();
-      let shown = all;
-      if (this._searchQuery) {
-        shown = fuzzySearch(all, this._searchQuery, {
-          searchPaths: true,
-          pathRoots: (this._settings.get('library.sources') || []).map(s => s?.path),
-        });
-      } else {
-        shown = sortVideos(all, 'name', sortField === 'name' ? (sortDir || 'asc') : 'asc');
+      const search = (list) => fuzzySearch(list, this._searchQuery, {
+        searchPaths: true,
+        pathRoots: (this._settings.get('library.sources') || []).map(s => s?.path),
+      });
+      const byName = (list) => sortVideos(list, 'name', sortField === 'name' ? (sortDir || 'asc') : 'asc');
+      const escaped = this._folderBrowse && this._searchGlobalOverride && !!this._searchQuery;
+      if (this._folderBrowse && !escaped) {
+        this._renderScriptFolders(all, this._searchQuery ? search : (list) => list, byName, countEl);
+        return;
       }
+      const index = this._scriptFolderIndex();
+      const node = this._currentFolderPath ? index.get(this._currentFolderPath) : null;
+      const pool = node && !node.isSourceRoot ? descendantsOf(index, node.path) : all;
+      const shown = this._searchQuery ? search(pool) : byName(pool);
       if (countEl) {
         countEl.textContent = this._searchQuery
-          ? t('library.scriptCountFiltered', { filtered: shown.length, total: all.length })
+          ? t('library.scriptCountFiltered', { filtered: shown.length, total: pool.length })
           : t('library.scriptCount', { count: shown.length });
       }
       this._renderGrid(shown);
@@ -9231,8 +9455,8 @@ export class Library {
       const totalForCount = scoped.length;
       if (countEl) {
         countEl.textContent = this._searchQuery
-          ? t('library.videoCountFiltered', { filtered: filtered.length, total: totalForCount })
-          : t('library.videoCount', { count: filtered.length });
+          ? t(this._countKey('Filtered'), { filtered: filtered.length, total: totalForCount })
+          : t(this._countKey(), { count: filtered.length });
       }
       this._renderGrid(filtered);
       return;
@@ -9299,11 +9523,11 @@ export class Library {
       const folderCount = items.filter(i => i.isFolder).length;
       // In the language chosen: it was English in every language (B099).
       if (this._searchQuery) {
-        countEl.textContent = t('library.videoCountFiltered', { filtered: totalVideos, total: this._videos.length });
+        countEl.textContent = t(this._countKey('Filtered'), { filtered: totalVideos, total: this._videos.length });
       } else if (folderCount > 0) {
-        countEl.textContent = `${t('library.folderCount', { count: folderCount })} · ${t('library.videoCount', { count: totalVideos })}`;
+        countEl.textContent = `${t('library.folderCount', { count: folderCount })} · ${t(this._countKey(), { count: totalVideos })}`;
       } else {
-        countEl.textContent = t('library.videoCount', { count: totalVideos });
+        countEl.textContent = t(this._countKey(), { count: totalVideos });
       }
     }
 
@@ -9456,6 +9680,115 @@ export class Library {
     const items = allScripts(all, videos).map(scriptItem);
     this._allScriptItemsMemo = { all, videos, count: videos.length, items };
     return items;
+  }
+
+  /**
+   * The folder tree of the scripts the Scripts filter lists (Unassigned or
+   * All), for its folder view (powerkool, forum #523). Built the way the
+   * videos' tree is (`buildFolderIndex`), from the scripts instead: a folder
+   * that holds only scripts is in it, one with only videos is not. Rebuilt
+   * when the list or the sources change.
+   * @returns {Map<string, object>}
+   */
+  _scriptFolderIndex() {
+    const items = this._scriptsScope === 'all' ? this._allScriptItems() : this._scriptItems();
+    const sources = this._settings.get('library.sources') || [];
+    const key = sources.map((s) => `${s?.path}|${s?.enabled !== false}|${s?.name || ''}`).join('\n');
+    const memo = this._scriptFolderMemo;
+    if (memo && memo.items === items && memo.key === key) return memo.index;
+    const index = buildFolderIndex(items, sources);
+    this._scriptFolderMemo = { items, key, index };
+    return index;
+  }
+
+  /** The folder tree the view browses: the scripts' under the Scripts filter, the videos' otherwise. */
+  _activeFolderIndex() {
+    return this._activeTab === 'scripts' ? this._scriptFolderIndex() : this._folderIndex;
+  }
+
+  /**
+   * Moving between the Scripts filter and the videos: each folder tree keeps
+   * its own place, so a folder of scripts is where you left it, and so is
+   * the video folder you came from. The first time into Scripts it starts
+   * from the folder you were in (settled to the nearest one with scripts).
+   * @param {boolean} toScripts
+   */
+  _swapFolderTree(toScripts) {
+    const saved = this._folderPathByTree || (this._folderPathByTree = { videos: undefined, scripts: undefined });
+    saved[toScripts ? 'videos' : 'scripts'] = this._currentFolderPath;
+    const back = saved[toScripts ? 'scripts' : 'videos'];
+    if (back !== undefined) this._currentFolderPath = back;
+  }
+
+  /**
+   * Under the Scripts filter, a folder the scripts' tree does not hold (no
+   * scripts in it, or none since Unassigned / All changed, or a rescan) is
+   * left for the nearest folder above it that it does hold, or the top.
+   * @returns {boolean} whether the folder changed
+   */
+  _settleScriptFolder() {
+    if (this._activeTab !== 'scripts' || !this._currentFolderPath) return false;
+    const index = this._scriptFolderIndex();
+    let path = this._currentFolderPath;
+    while (path && !index.has(path)) {
+      const cut = path.lastIndexOf('/');
+      path = cut > 0 ? path.slice(0, cut) : null;
+    }
+    if (path === this._currentFolderPath) return false;
+    this._currentFolderPath = path || null;
+    this._renderBreadcrumb();
+    return true;
+  }
+
+  /**
+   * The Scripts filter in folder view (forum #523), as the videos' folder
+   * view lays out: at the top a card per source with scripts in it, inside a
+   * folder its subfolders that hold scripts, then the scripts directly in it.
+   * A search keeps the folders whose scripts match, and the matching scripts.
+   * @param {object[]} all every script the filter lists (Unassigned or All)
+   * @param {(list: object[]) => object[]} match the search, or every script
+   * @param {(list: object[]) => object[]} byName the sort when not searching
+   * @param {HTMLElement|null} countEl
+   */
+  _renderScriptFolders(all, match, byName, countEl) {
+    const index = this._scriptFolderIndex();
+    const items = [];
+    let total = 0;
+    const folderCards = (paths) => {
+      const cards = [];
+      for (const p of paths) {
+        const node = index.get(p);
+        if (!node) continue;
+        const n = match(descendantsOf(index, p)).length;
+        if (n === 0) continue;
+        cards.push({ isFolder: true, node, count: n });
+        total += n;
+      }
+      return cards.sort((a, b) => compareNames(a.node.label, b.node.label));
+    };
+    const node = this._currentFolderPath ? index.get(this._currentFolderPath) : null;
+    if (!node) {
+      const roots = (this._settings.get('library.sources') || [])
+        .filter((s) => s?.enabled !== false)
+        .map((s) => canonicalPath(s.path));
+      items.push(...folderCards(roots));
+    } else {
+      items.push(...folderCards(node.childFolders));
+      const direct = match(node.videos);
+      items.push(...(this._searchQuery ? direct : byName(direct)));
+      total += direct.length;
+    }
+    if (countEl) {
+      const folders = items.filter((i) => i.isFolder).length;
+      const scripts = t('library.scriptCount', { count: total });
+      if (this._searchQuery) {
+        const pool = node ? descendantsOf(index, node.path).length : all.length;
+        countEl.textContent = t('library.scriptCountFiltered', { filtered: total, total: pool });
+      } else {
+        countEl.textContent = folders > 0 ? `${t('library.folderCount', { count: folders })} · ${scripts}` : scripts;
+      }
+    }
+    this._renderGrid(items);
   }
 
   /**
@@ -10225,6 +10558,12 @@ export class Library {
       const vrFormats = this._settings.get('library.vrFormat') || {};
       // Disabled (zaikechi #381): the phone skips them in its Play all, Shuffle and Up Next too.
       const disabledMap = this._settings.get('library.disabledVideos') || {};
+      // The phone's Most Played and EroScripts-post filter (2026-12-10): times
+      // played, and whether a post is linked as the desktop's filter reads it
+      // (library-tag-filter.js videoHasPost). addedAt / updatedAt ride on the
+      // video objects (_fillLibraryTimes).
+      const playCounts = this._settings.get('library.playCounts') || {};
+      const scriptTagRecords = this._settings.get('library.scriptTags') || {};
       // Saved streams stay on the desktop: the phone and VR play files the backend serves.
       const videosWithOverride = this._videos.filter((v) => !v._stream).map(v => {
         const override = vrOverrides[v.path];
@@ -10232,6 +10571,11 @@ export class Library {
         const vrFormat = remoteVRFormat(vrFormats[v.path]);
         const extra = vrFormat ? { variants, vrFormat } : { variants };
         if (Object.prototype.hasOwnProperty.call(disabledMap, v.path)) extra.disabled = true;
+        const plays = Number(playCounts[v.path]?.count);
+        if (Number.isFinite(plays) && plays > 0) extra.playCount = Math.floor(plays);
+        let linked = false;
+        try { linked = videoHasPost(v, scriptTagRecords); } catch { linked = false; }
+        if (linked) extra.hasPost = true;
         return override === 'vr' || override === 'flat'
           ? { ...v, ...extra, manualVRType: override }
           : { ...v, ...extra };
@@ -10262,7 +10606,8 @@ export class Library {
         });
       } catch { /* ignore */ }
     };
-    attempt(0);
+    // The first try once the backend listens (after-backend-ready.js).
+    afterBackendReady(() => attempt(0));
   }
 
   _escapeHtml(str) {
@@ -10500,6 +10845,48 @@ export class Library {
    * every selected video (bulk-tags-modal.js). Select mode ends when the
    * dialog closes having changed something, as the other bulk actions do.
    */
+  /**
+   * A tagging queue (Xai, Discord #feature-requests, 2026-12-04: select
+   * videos, then step through them: find the EroScripts post, Get tags, Next,
+   * instead of ⋮ > Tags > Find > link > Get tags per video). The video options
+   * dialog opens on its Tags section for each selected video in the list's
+   * order, with "n of N" and Previous / Next; Done (or closing it) ends the
+   * queue and Select mode.
+   */
+  async _openTagQueue() {
+    if (this._selectedPaths.size === 0 || this._videoOptionsOpen) return;
+    const order = (this._filteredVideos || this._videos || []).map((v) => v.path).filter((p) => this._selectedPaths.has(p));
+    const rest = [...this._selectedPaths].filter((p) => !order.includes(p));
+    const paths = [...order, ...rest];
+    const { openVideoOptionsDialog } = await import('./video-options-dialog.js');
+    let i = 0;
+    this._videoOptionsOpen = true;
+    try {
+      while (i >= 0 && i < paths.length) {
+        const video = this.getVideoByPath?.(paths[i]) || this._videosByPath?.get(paths[i]);
+        if (!video) { i += 1; continue; }
+        let result = null;
+        try {
+          result = await openVideoOptionsDialog(this._videoOptionsHost(), video, { section: 'tags', queue: { index: i, total: paths.length } });
+        } catch (err) {
+          console.warn('[Library] tagging queue failed:', err?.message || err);
+          break;
+        }
+        if (result?.kind !== 'queue') break;
+        i = Math.max(0, i + result.step);
+      }
+    } finally {
+      this._videoOptionsOpen = false;
+    }
+    this._exitSelectMode?.();
+    if (!this._scanning && this._container?.querySelector('.library__grid')) this._applyFilters();
+    // The button that started it went with Select mode: the focus goes to
+    // Select, never the page (as Tags… does; manual pass, 2026-12-10).
+    const back = this._container?.querySelector('.library__select-mode-btn');
+    const now = document.activeElement;
+    if (back && (!now || now === document.body || now.closest?.('.library__selection-bar'))) back.focus();
+  }
+
   async _bulkEditTags() {
     if (this._selectedPaths.size === 0) return;
     const { openBulkTagsModal } = await import('./bulk-tags-modal.js');

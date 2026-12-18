@@ -23,7 +23,8 @@
 // work" with nothing to debug, so every failure is logged, once.
 
 // stopAll: Stop all (DESIGN.md §2.15), unbound by default like the rest.
-const GLOBAL_ACTIONS = ['playPause', 'orgasm', 'edge', 'stopAll'];
+// strokeTop / strokeBottom (pallokala2 #508): glide the stroke to the top / bottom; unbound by default.
+const GLOBAL_ACTIONS = ['playPause', 'orgasm', 'edge', 'stopAll', 'strokeTop', 'strokeBottom'];
 
 /**
  * @param {object} deps

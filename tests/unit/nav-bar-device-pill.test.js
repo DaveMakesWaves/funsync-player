@@ -142,6 +142,17 @@ describe('1. the pill on the bar', () => {
     bar.setDeviceStatus({ connecting: true });
     expect(stop.hidden).toBe(true);
   });
+
+  it('Stop all shows for an e-stim output with no device connected (S1), through a language change too', () => {
+    const { bar, el } = mount();
+    const stop = el.querySelector('.nav-bar__stop-all');
+    bar.setDeviceStatus({ devices: [], stoppable: true });
+    expect(stop.hidden).toBe(false);
+    bar.setDeviceStatus(bar._lastDeviceStatus);  // what a language change repaints with
+    expect(stop.hidden).toBe(false);
+    bar.setDeviceStatus({ devices: [] });
+    expect(stop.hidden).toBe(true);
+  });
 });
 
 describe('1. app.js hands the pill every device with its own state', () => {

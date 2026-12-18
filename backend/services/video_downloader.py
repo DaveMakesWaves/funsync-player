@@ -98,6 +98,10 @@ def check_space(dest_dir: str, need: int):
 # --- links --------------------------------------------------------------------
 
 _PIXELDRAIN_RE = re.compile(r"^https?://(?:www\.)?(?:pixeldrain\.(?:com|net)|pixeldra\.in)/(u|l|api/file)/([A-Za-z0-9]+)", re.I)
+# A Pixeldrain FOLDER (its filesystem, "/d/ID", 2026-12-10: post 346359 linked
+# one with three videos and their scripts), or a sub-folder / file inside it
+# ("/d/ID/Sub/Clip.mp4").
+_PIXELDRAIN_FS_RE = re.compile(r"^https?://(?:www\.)?(?:pixeldrain\.(?:com|net)|pixeldra\.in)/d/([A-Za-z0-9]+)(/[^?#]*)?", re.I)
 _MEGA_FILE_RE = re.compile(r"^https?://(?:www\.)?mega\.(?:nz|co\.nz|io)/(?:file/([A-Za-z0-9_-]{8})#([A-Za-z0-9_-]{43})|#!([A-Za-z0-9_-]{8})!([A-Za-z0-9_-]{43}))", re.I)
 _MEGA_FOLDER_RE = re.compile(r"^https?://(?:www\.)?mega\.(?:nz|co\.nz|io)/(?:folder/|#F!)", re.I)
 # A public folder: its id, its 128-bit key, and a file or sub-folder inside it
@@ -115,6 +119,12 @@ _FAPTAP_RE = re.compile(r"^https?://(?:www\.)?faptap\.net/v/(\d+)", re.I)
 # embed and the video page carry the same id.
 _EROSYNC_RE = re.compile(r"^https?://(?:www[.])?erosync[.]net/(?:embed|videos?)/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})", re.I)
 _RULE34VIDEO_RE = re.compile(r"^https?://(?:www\.)?rule34video\.(?:com|party)/video/(\d+)", re.I)
+# A tube site's preview clip or thumbnail, not its video (2026-12-10; post
+# 102650 linked a Pornhub GIF preview, ".../pics/gifs/040/928/141/40928141a.webm",
+# and the tab took that few-second .webm as the post's video). Pornhub,
+# YouPorn, RedTube and Tube8 share the phncdn.com CDN; its /pics/ tree holds
+# only thumbnails and these previews.
+_PREVIEW_RE = re.compile(r"^https?://(?:[a-z0-9-]+\.)*phncdn\.com/pics/", re.I)
 
 
 def _ytdlp_extractor_for(url: str) -> Optional[str]:
@@ -234,8 +244,13 @@ def classify(url: str) -> dict:
     host = (parsed.hostname or "").lower()
     if parsed.scheme not in ("http", "https") or not host:
         return {"url": u, "kind": "unsupported", "host": host, "supported": False}
+    if _PREVIEW_RE.match(u):
+        # Not the video: the post view leaves these out of its links.
+        return {"url": u, "kind": "preview", "host": host, "supported": False, "reason": "preview"}
     if _PIXELDRAIN_RE.match(u):
         return {"url": u, "kind": "filehost", "host": "pixeldrain", "supported": True}
+    if _PIXELDRAIN_FS_RE.match(u):
+        return {"url": u, "kind": "filehost", "host": "pixeldrain", "supported": True, "folder": True}
     if _MEGA_FILE_RE.match(u):
         return {"url": u, "kind": "filehost", "host": "mega", "supported": True}
     if _PMVHAVEN_RE.match(u):
@@ -702,6 +717,14 @@ class DownloadManager:
             return out
         try:
             with self._client_factory() as client:
+                if host == "pixeldrain" and info.get("folder"):
+                    # A folder: alive with a video in it (the one the link points
+                    # at, else the biggest: the check has no script name).
+                    try:
+                        pick = pixeldrain_folder_pick(pixeldrain_folder_files(client, info["url"]))
+                    except DownloadError as e:
+                        return {**out, "status": "dead"} if e.code in ("notFound", "noVideo") else out
+                    return {**out, "status": "ok", "size": pick["size"], "name": pick["name"]}
                 if host == "pixeldrain":
                     m = _PIXELDRAIN_RE.match(info["url"])
                     kind_, ident = m.group(1), m.group(2)
@@ -755,6 +778,11 @@ class DownloadManager:
                         return {**out, "status": "dead"}
                     if r.status_code == 200:
                         data = (r.json() or {}).get("data") or {}
+                        # A removed video still answers here with its name, but
+                        # `is_softdeleted` holds when it went and its page is 404
+                        # (2026-12-10, post 102650's video; a live one has "").
+                        if data.get("id") and faptap_removed(data):
+                            return {**out, "status": "dead", "name": data.get("name") or ""}
                         if data.get("id"):
                             return {**out, "status": "ok", "name": data.get("name") or "", "script": faptap_script_info(data)}
                     r = client.get(info["url"], timeout=10)
@@ -1038,6 +1066,15 @@ class DownloadManager:
 
     # pixeldrain: /u/<id> one file, /l/<id> a list (its largest video).
     def _pixeldrain(self, job: Job):
+        if _PIXELDRAIN_FS_RE.match(job.url):
+            # A folder: the video named like the chosen script (pick_by_hint),
+            # or the file the link points at; fetched from the filesystem API.
+            with self._client_factory() as client:
+                pick = pixeldrain_folder_pick(pixeldrain_folder_files(client, job.url), getattr(job, "_hint", ""))
+                job.name, job.total = pick["name"], pick["size"]
+                job.check()
+                self._stream_to_file(job, client, pixeldrain_fs_url(pick["path"]), _ext_of(pick["name"]))
+            return
         m = _PIXELDRAIN_RE.match(job.url)
         kind, ident = m.group(1).lower(), m.group(2)
         with self._client_factory() as client:
@@ -1622,6 +1659,17 @@ _OG_TITLE_RE = re.compile(r'<meta[^>]+property="og:title"[^>]+content="([^"]*)"'
 _HREF_RE = re.compile(r"""https?://[^\s"'<>]+""", re.I)
 
 
+def faptap_removed(data: dict) -> bool:
+    """Has FapTap taken this video down? Its public answer keeps the name of a
+    removed video, with `is_softdeleted` set to when it went (a Unix time as a
+    string); a live video has "" or nothing there."""
+    v = data.get("is_softdeleted") if isinstance(data, dict) else None
+    if v is None or v is False:
+        return False
+    s = str(v).strip().lower()
+    return s not in ("", "0", "false", "null", "none")
+
+
 def faptap_script_info(data: dict) -> dict:
     """What FapTap's public video answer says about the script:
     {exists, downloadable, shops}. `shops` are the links in the description to
@@ -1740,9 +1788,17 @@ def _hint_words(text: str) -> set:
 def pick_by_hint(files: list[dict], hint: str = "") -> Optional[dict]:
     """Of several videos, the one whose name shares the most words with
     `hint` (the script's name; 2026-11-24: a folder can hold Part 1 and
-    Part 2, each with its own script); none sharing 2 words: the biggest."""
+    Part 2, each with its own script); none sharing 2 words: the biggest.
+    A video named exactly like the script comes first (2026-12-10: a folder
+    held "Clip.mp4" and "Clip - Cropped.mp4", each beside its own script)."""
     if not files:
         return None
+    stem = lambda n: os.path.splitext(str(n or "").strip())[0].strip().casefold()
+    want_stem = stem(re.sub(r"\.funscript$", "", str(hint or "").strip(), flags=re.I) + ".x") if hint else ""
+    if want_stem:
+        exact = [f for f in files if stem(f.get("name", "")) == want_stem]
+        if len(exact) == 1:
+            return exact[0]
     want = _hint_words(hint)
     if want:
         scored = [(len(want & _hint_words(f.get("name", ""))), f.get("size") or 0, f) for f in files]
@@ -1750,6 +1806,67 @@ def pick_by_hint(files: list[dict], hint: str = "") -> Optional[dict]:
         if best[0] >= 2 and sum(1 for s in scored if s[0] == best[0]) < len(scored):
             return best[2]
     return max(files, key=lambda f: f.get("size") or 0)
+
+
+_PIXELDRAIN_FS_DIR_LIMIT = 8   # sub-folders looked into when a folder holds no video itself
+
+
+def pixeldrain_fs_url(fs_path: str, attach: bool = True) -> str:
+    """The filesystem API address of a path like "/ID/Sub/Clip.mp4" (each part
+    encoded; "?attach" asks for the file itself, "?stat" for its listing)."""
+    from urllib.parse import quote
+    parts = [quote(p, safe="") for p in str(fs_path or "").split("/") if p]
+    return "https://pixeldrain.com/api/filesystem/" + "/".join(parts) + ("?attach" if attach else "?stat")
+
+
+def pixeldrain_folder_files(client, url: str) -> list[dict]:
+    """The videos a Pixeldrain folder link reaches: [{name, size, path, target}].
+    The link's own file when it points at one (target True); else the folder's
+    videos, and if it holds none itself, those one level down (at most
+    _PIXELDRAIN_FS_DIR_LIMIT sub-folders). Raises DownloadError notFound /
+    noVideo / failed."""
+    from urllib.parse import unquote
+    m = _PIXELDRAIN_FS_RE.match(url or "")
+    if not m:
+        raise DownloadError("failed", "not a Pixeldrain folder link")
+    path = "/" + m.group(1) + "/".join([""] + [unquote(p) for p in (m.group(2) or "").split("/") if p])
+
+    def stat(p: str) -> dict:
+        r = client.get(pixeldrain_fs_url(p, attach=False), timeout=15)
+        if r.status_code == 404:
+            raise DownloadError("notFound")
+        if r.status_code != 200:
+            raise DownloadError("denied" if r.status_code in (401, 403) else "failed", f"HTTP {r.status_code}")
+        return r.json() or {}
+
+    def videos_in(answer: dict) -> list[dict]:
+        return [{"name": c.get("name", ""), "size": c.get("file_size") or 0, "path": c.get("path", ""), "target": False}
+                for c in (answer.get("children") or [])
+                if c.get("type") == "file" and _ext_of(c.get("name", ""), "") in VIDEO_EXTS]
+
+    top = stat(path)
+    trail = top.get("path") or []
+    here = trail[top.get("base_index", len(trail) - 1)] if trail else {}
+    if here.get("type") == "file":
+        if _ext_of(here.get("name", ""), "") not in VIDEO_EXTS:
+            raise DownloadError("noVideo")
+        return [{"name": here.get("name", ""), "size": here.get("file_size") or 0, "path": here.get("path", path), "target": True}]
+    found = videos_in(top)
+    if not found:
+        dirs = [c for c in (top.get("children") or []) if c.get("type") == "dir"][:_PIXELDRAIN_FS_DIR_LIMIT]
+        for d in dirs:
+            found.extend(videos_in(stat(d.get("path", ""))))
+    if not found:
+        raise DownloadError("noVideo")
+    return found
+
+
+def pixeldrain_folder_pick(files: list[dict], hint: str = "") -> dict:
+    """The link's own file, else the video named like the script (pick_by_hint)."""
+    for f in files:
+        if f.get("target"):
+            return f
+    return pick_by_hint(files, hint)
 
 
 def mega_folder_pick(files: list[dict], inside: Optional[str] = None, hint: str = "") -> Optional[dict]:

@@ -79,6 +79,18 @@ describe('ProgressBar', () => {
       expect(bar._thumbPending).toBe(10);
     });
 
+    // A script played as a video over silence (forum #523) has no frames:
+    // the hover card shows no empty grey box; the next video's frames do.
+    it('no source: no frame box on the hover card; a source brings it back', () => {
+      bar.setVideoSource(null);
+      expect(bar.tooltipThumbnail.hidden).toBe(true);
+      expect(bar._thumbVideo).toBeNull();
+      bar.setVideoSource('file:///C:/Lib/Clip.mp4');
+      expect(bar.tooltipThumbnail.hidden).toBe(false);
+      expect(bar._thumbVideo).not.toBeNull();
+      bar._destroyThumbVideo();
+    });
+
     it('destroyThumbVideo clears state', () => {
       bar._thumbVideo = document.createElement('video');
       document.body.appendChild(bar._thumbVideo);

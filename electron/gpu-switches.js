@@ -35,7 +35,10 @@ function gpuSwitches(platform, player) {
   if (platform === 'linux') {
     return p.hwVideoDecode === false
       ? [['disable-accelerated-video-decode']]
-      : [['enable-features', 'VaapiVideoDecoder,VaapiIgnoreDriverChecks']];
+      // Only VaapiIgnoreDriverChecks: Chromium has no VaapiVideoDecoder feature
+      // any more (not in 146 or 156, 2026-12-10); Linux VA-API decode is its
+      // AcceleratedVideoDecoder feature, on by default in builds with VA-API.
+      : [['enable-features', 'VaapiIgnoreDriverChecks']];
   }
   if (platform === 'win32') {
     return p.smoothOverlays === true ? [['disable-direct-composition']] : [];

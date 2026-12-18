@@ -791,6 +791,15 @@ def transcode_cancel(job: str = Query(..., description="The job id /transcode an
     return ffmpeg_service.transcode_cancel(job)
 
 
+@router.get("/tools", dependencies=DESKTOP_ONLY)
+def media_tools():
+    """Can ffmpeg and ffprobe be run? {ffmpeg, ffprobe, bundled} (forum #479:
+    a release without them failed every thumbnail and video detail in silence;
+    the app says so once at start-up)."""
+    from services import ffmpeg as ffmpeg_service
+    return ffmpeg_service.tools_available()
+
+
 @router.get("/subtitle-tracks", dependencies=DESKTOP_ONLY)
 def subtitle_tracks(
     video_path: str = Query(..., description="Absolute path to the video"),

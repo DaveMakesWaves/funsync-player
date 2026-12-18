@@ -18,7 +18,7 @@ from starlette.responses import Response
 from routes.media import (
     get_video_registry, _path_to_id, record_vr_activity,
     get_categories, get_video_categories, get_playlists,
-    _regular_file_size,
+    _regular_file_size, get_video_tags,
 )
 from services.network import get_local_ip
 
@@ -719,15 +719,41 @@ def _library_tags(video, categories=None, playlists=None):
     path = video.get('path', '')
     tags = []
     source_name = video.get('sourceName') or os.path.basename(os.path.dirname(path))
+    # The library source (or folder) the video is in, as its own group: it
+    # was sent as `Studio:`, so a video with a real studio among its tags
+    # had two and HereSphere's Studio filter mixed folder names with studios
+    # (test run 2026-12-18 T8, Dave's choice A).
     if source_name:
-        tags.append({'name': f'Studio:{source_name}'})
+        tags.append({'name': f'Source:{source_name}'})
     if video.get('hasFunscript') or video.get('funscriptPath'):
         tags.append({'name': 'Feature:Is scripted'})
     for cat in (categories or {}).get(path, []):
         tags.append({'name': f'Category:{cat}'})
     for pl in (playlists or {}).get(path, []):
         tags.append({'name': f'Playlist:{pl}'})
+    # The video's own tags (Xai, 2026-12-04: "HereSphere: tags"; 2026-12-10):
+    # the desktop's merged slice (yours, EroScripts, folder names, Stash; the
+    # ones you hid already gone), as the phone's Tags filter has them.
+    # HereSphere groups by the part before the colon: performers as Talent,
+    # studios as Studio, creators as Creator, everything else as Tag.
+    seen = {t['name'] for t in tags}
+    for tag in (get_video_tags() or {}).get(path, []) or []:
+        if not isinstance(tag, dict):
+            continue
+        label = str(tag.get('label') or '').strip()
+        if not label:
+            continue
+        group = _HERESPHERE_TAG_GROUP.get(tag.get('facet'), 'Tag')
+        name = f'{group}:{label}'
+        if name in seen:
+            continue
+        seen.add(name)
+        tags.append({'name': name})
     return tags
+
+
+# The desktop's tag facets (routes/media.py TAG_FACETS) as HereSphere's tag groups.
+_HERESPHERE_TAG_GROUP = {'performer': 'Talent', 'studio': 'Studio', 'creator': 'Creator'}
 
 
 def _library_fields(video, categories=None, playlists=None):

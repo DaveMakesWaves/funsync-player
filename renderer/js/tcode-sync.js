@@ -52,6 +52,23 @@ const MIN_POS_DELTA = 0.5;
 // Floor for a per-move interval (I-suffix). Keeps a fast keyframe from being
 // told to move in ~0ms (jitter / divide issues) without slowing it materially.
 const MIN_MOVE_MS = 10;
+// An axis set to follow a curve (Pchip / Makima, pallokala2 #508) is sent as
+// points this far ahead on the curve, each over this long, so the device's
+// straight moves between them trace it; a keyframe closer than 1.5 steps is
+// aimed at exactly, so peaks still land.
+const CURVE_STEP_MS = 50;
+/** The per-axis curves the Devices panel offers; anything else is the default (straight to each keyframe). */
+export const AXIS_CURVES = Object.freeze(['linear', 'pchip', 'makima', 'step']);
+/** Scale's bounds, percent of the script's motion around the middle (MultiFunPlayer's 0-400 %). */
+export const AXIS_SCALE_MIN = 0;
+export const AXIS_SCALE_MAX = 400;
+
+/** A position scaled around the middle (50) by `pct` percent, held to 0-100. 100 = unchanged. */
+export function applyAxisScale(pos, pct) {
+  if (!Number.isFinite(pct) || pct === 100) return pos;
+  const k = Math.max(AXIS_SCALE_MIN, Math.min(AXIS_SCALE_MAX, pct)) / 100;
+  return Math.max(0, Math.min(100, 50 + (pos - 50) * k));
+}
 // Position axes that rest in the middle of their limits while a video does
 // not drive them: on its first play they go there from wherever the last
 // video left them (FT-095, kissenpirat #389) or wherever limits set since put
@@ -110,6 +127,11 @@ export class TCodeSync {
     this._axisEnabled = new Map();   // tcode → boolean
     this._axisRanges = new Map();    // tcode → { min, max }  (remap)
     this._axisCutoff = new Map();    // tcode → { min, max }  (hard clamp, after remap)
+    // pallokala2 (#508): per-axis Scale (percent around the middle; absent =
+    // 100) and curve ('pchip' | 'makima' | 'step' | 'linear'; absent = straight
+    // to each keyframe, as before).
+    this._axisScale = new Map();
+    this._axisCurve = new Map();
     this._axisInverted = new Map();  // tcode → boolean
     // A stop's rest frame (UDP / WebSocket) puts each position axis in the
     // middle of THESE limits (wireless12xy #510). The app's video engine is
@@ -395,6 +417,46 @@ export class TCodeSync {
     this._axisInverted.set(tcode, !!inverted);
   }
 
+  /** Per-axis Scale (pallokala2 #508): percent of the motion around the middle, 0-400; 100 or null = off. */
+  setAxisScale(tcode, pct) {
+    const n = Number(pct);
+    if (pct == null || !Number.isFinite(n) || Math.round(n) === 100) this._axisScale.delete(tcode);
+    else this._axisScale.set(tcode, Math.max(AXIS_SCALE_MIN, Math.min(AXIS_SCALE_MAX, Math.round(n))));
+  }
+
+  getAxisScale(tcode) {
+    return this._axisScale.get(tcode) ?? 100;
+  }
+
+  /** Per-axis curve (pallokala2 #508): 'pchip' | 'makima' | 'step' | 'linear'; anything else = straight to each keyframe. */
+  setAxisCurve(tcode, mode) {
+    if (AXIS_CURVES.includes(mode) && mode !== 'linear') this._axisCurve.set(tcode, mode);
+    else this._axisCurve.delete(tcode);
+  }
+
+  getAxisCurve(tcode) {
+    return this._axisCurve.get(tcode) || 'linear';
+  }
+
+  /**
+   * Where a curved axis aims this tick: the curve CURVE_STEP_MS ahead, or the
+   * next keyframe exactly when it is that close ('pchip' / 'makima'); the
+   * current keyframe held until the next one ('step'). Null for a straight axis.
+   * @returns {{pos: number, ms: number}|null}
+   */
+  _curveAim(tcode, actions, i, timeMs) {
+    const mode = this._axisCurve.get(tcode);
+    if (!mode) return null;
+    const cur = actions[i];
+    const next = actions[i + 1];
+    if (mode === 'step') return { pos: cur.pos, ms: MIN_MOVE_MS };
+    const remaining = next.at - timeMs;
+    if (remaining <= CURVE_STEP_MS * 1.5) return { pos: next.pos, ms: remaining };
+    const v = getInterpolator(mode)(actions, timeMs + CURVE_STEP_MS);
+    if (v === null || !Number.isFinite(v)) return { pos: next.pos, ms: remaining };
+    return { pos: Math.max(0, Math.min(100, v)), ms: CURVE_STEP_MS };
+  }
+
   isAxisInverted(tcode) {
     return !!this._axisInverted.get(tcode);
   }
@@ -414,6 +476,8 @@ export class TCodeSync {
     this._axisRanges = source._axisRanges;
     this._axisCutoff = source._axisCutoff;
     this._axisInverted = source._axisInverted;
+    this._axisScale = source._axisScale;
+    this._axisCurve = source._axisCurve;
   }
 
   /**
@@ -832,6 +896,7 @@ export class TCodeSync {
   _stackL0(raw, now) {
     let p = applyExtender(raw, this._naturalRange, this._rangeExtenderEnabled, RANGE_EXTENDER_THRESHOLD_PCT);
     p = applyInvert(p, this.isAxisInverted('L0'));
+    p = applyAxisScale(p, this._axisScale.get('L0'));
     // Optional damping (off by default) — a user-enabled velocity clamp,
     // parity with XTEngine's damping. Left off, fast motion is untouched.
     if (now !== null && this._speedLimit > 0 && this._lastSentPos >= 0) {
@@ -846,6 +911,7 @@ export class TCodeSync {
   _stackAxis(tcode, state, raw) {
     let v = applyExtender(raw, state.naturalRange, this._rangeExtenderEnabled, RANGE_EXTENDER_THRESHOLD_PCT);
     v = applyInvert(v, this.isAxisInverted(tcode));
+    v = applyAxisScale(v, this._axisScale.get(tcode));
     const range = this.getAxisRange(tcode);
     v = range.min + (v / 100) * (range.max - range.min);
     return applyCutoff(v, this._axisCutoff.get(tcode));
@@ -910,6 +976,9 @@ export class TCodeSync {
           // else at the jump pace (_jumpEase).
           let rawPos = firstSend ? this._interpolator(this._actions, timeMs) : next.pos;
           let moveMs = firstSend ? this._tickIntervalMs : remaining;
+          // A curve chosen for L0 (pallokala2 #508): along it, not straight to the keyframe.
+          const aim = firstSend ? null : this._curveAim('L0', this._actions, i, timeMs);
+          if (aim) { rawPos = aim.pos; moveMs = aim.ms; }
 
           if (rawPos !== null && !easing) {
             let targetPos;
@@ -973,6 +1042,9 @@ export class TCodeSync {
       } else {
         rawVal = next.pos;
         moveMs = remaining;
+        // A curve chosen for this axis (pallokala2 #508): along it.
+        const aim = this._curveAim(tcode, state.actions, state.index, timeMs);
+        if (aim) { rawVal = aim.pos; moveMs = aim.ms; }
       }
 
       let value = this._stackAxis(tcode, state, rawVal);

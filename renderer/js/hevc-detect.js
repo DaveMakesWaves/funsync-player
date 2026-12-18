@@ -15,9 +15,9 @@ import { t } from './i18n.js';
 //     Windows  — needs Microsoft's HEVC Video Extension AppX package.
 //                Free for OEM Windows installs, $0.99 retail otherwise.
 //     Linux    — needs working VA-API drivers (intel-media-driver /
-//                mesa-va-drivers / nvidia-vaapi-driver) AND Chromium's
-//                VaapiVideoDecoder feature flag enabled. We enable the
-//                flag for the user in electron/main.js — this module
+//                mesa-va-drivers / nvidia-vaapi-driver). Chromium's VA-API
+//                decode is on by default; electron/gpu-switches.js adds
+//                VaapiIgnoreDriverChecks for the user — this module
 //                guides them to install the drivers if it's still off.
 //     macOS    — VideoToolbox HEVC is built into the OS since 10.13
 //                (2017). Should never trigger this code path; if it

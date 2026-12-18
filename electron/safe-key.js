@@ -52,4 +52,77 @@ function decryptKey(stored) {
   return stored;
 }
 
-module.exports = { encryptKey, decryptKey };
+// --- The async API (2026-12-10) ------------------------------------------------
+// Electron 45 deprecates safeStorage's synchronous calls and 46 removes them.
+// FunSync's own code uses these two; the synchronous pair above stays only for
+// the update-test harness (.claude/skills/run-funsync-player/update-test), which
+// checks a key written by an older build. The same key store: a value written
+// by encryptString (Electron 41) decrypts with decryptStringAsync (checked).
+
+function _asyncApi() {
+  return safeStorage
+    && typeof safeStorage.isAsyncEncryptionAvailable === 'function'
+    && typeof safeStorage.encryptStringAsync === 'function'
+    && typeof safeStorage.decryptStringAsync === 'function';
+}
+
+/**
+ * encryptKey, through safeStorage's async calls. Never rejects: the plain text
+ * comes back when encryption is not available or fails (the caller checks).
+ * @param {string} plaintext
+ * @returns {Promise<string>}
+ */
+async function encryptKeyAsync(plaintext) {
+  if (!plaintext) return '';
+  if (isPortable()) return plaintext;
+  if (!_asyncApi()) return encryptKey(plaintext);   // an engine without them
+  try {
+    if (await safeStorage.isAsyncEncryptionAvailable()) {
+      const encrypted = await safeStorage.encryptStringAsync(plaintext);
+      return Buffer.from(encrypted).toString('base64');
+    }
+  } catch {
+    // Fall through to plaintext
+  }
+  return plaintext;
+}
+
+/**
+ * decryptKey, through safeStorage's async calls: `{ value, shouldReEncrypt }`.
+ * `value` is the stored text unchanged when it is not decryptable here (plain
+ * legacy data, another PC or account, a portable build). Never rejects.
+ * @param {string} stored
+ * @returns {Promise<{value: string, shouldReEncrypt: boolean}>}
+ */
+async function decryptKeyAsync(stored) {
+  if (!stored) return { value: '', shouldReEncrypt: false };
+  if (isPortable()) return { value: stored, shouldReEncrypt: false };
+  if (!_asyncApi()) return { value: decryptKey(stored), shouldReEncrypt: false };
+  try {
+    if (await safeStorage.isAsyncEncryptionAvailable()) {
+      const buf = Buffer.from(stored, 'base64');
+      // As decryptKey: encrypted buffers are longer than a short plain key.
+      if (buf.length > 16) {
+        const r = await safeStorage.decryptStringAsync(buf);
+        const value = typeof r === 'string' ? r : (r && typeof r.result === 'string' ? r.result : null);
+        if (typeof value === 'string') return { value, shouldReEncrypt: !!(r && r.shouldReEncrypt) };
+      }
+    }
+  } catch {
+    // Decryption failed — probably plaintext legacy data
+  }
+  return { value: stored, shouldReEncrypt: false };
+}
+
+/** Is encryption available now (the async check)? Never rejects. */
+async function encryptionAvailableAsync() {
+  if (!safeStorage) return false;
+  try {
+    if (typeof safeStorage.isAsyncEncryptionAvailable === 'function') return !!(await safeStorage.isAsyncEncryptionAvailable());
+    return typeof safeStorage.isEncryptionAvailable === 'function' && !!safeStorage.isEncryptionAvailable();
+  } catch {
+    return false;
+  }
+}
+
+module.exports = { encryptKey, decryptKey, encryptKeyAsync, decryptKeyAsync, encryptionAvailableAsync };

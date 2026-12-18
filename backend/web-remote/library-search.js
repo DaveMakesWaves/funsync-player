@@ -284,6 +284,14 @@ function _typoDistance(tok, word, max) {
   return best;
 }
 
+/** A video's `addedAt` / `updatedAt`, else its file date (`dateAdded`), else 0 (the desktop's twin). */
+function recordedOrFileTime(video, field) {
+  const own = Number(video?.[field]);
+  if (Number.isFinite(own) && own > 0) return own;
+  const file = Number(video?.dateAdded);
+  return Number.isFinite(file) && file > 0 ? file : 0;
+}
+
 export function sortVideos(videos, sortBy, order = 'asc') {
   if (!videos || videos.length === 0) return [];
 
@@ -316,6 +324,25 @@ export function sortVideos(videos, sortBy, order = 'asc') {
       // /api/remote/videos.
       const keys = new Map(sorted.map((v) => [v, String(v?.path ?? '').replace(/\\/g, '/')]));
       sorted.sort((a, b) => dir * naturalSortCollator.compare(keys.get(a), keys.get(b)) || compareVideoNames(a, b));
+      break;
+    }
+    case 'playCount': {
+      // Most Played (2026-12-10), as the desktop's: times played (sent by
+      // /api/remote/videos as `playCount`), never played is 0, equal counts
+      // A-Z by name in both directions.
+      const keys = new Map(sorted.map((v) => {
+        const c = Number(v?.playCount);
+        return [v, Number.isFinite(c) && c > 0 ? c : 0];
+      }));
+      sorted.sort((a, b) => dir * (keys.get(a) - keys.get(b)) || compareVideoNames(a, b));
+      break;
+    }
+    case 'addedAt':
+    case 'updatedAt': {
+      // Added to library / Last updated (2026-12-10), as the desktop's: the
+      // recorded time, else the file's date, else 0; equal times A-Z.
+      const keys = new Map(sorted.map((v) => [v, recordedOrFileTime(v, sortBy)]));
+      sorted.sort((a, b) => dir * (keys.get(a) - keys.get(b)) || compareVideoNames(a, b));
       break;
     }
     default:

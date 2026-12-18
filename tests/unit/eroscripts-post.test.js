@@ -4,7 +4,7 @@
 import { describe, it, expect } from 'vitest';
 import {
   sanitizePostHtml, postPlainText, postUrl, emojiText, statedDuration, lengthVerdict, isLengthWarning,
-  scriptSummary, provenance, sizesDiffer, buildScriptChoices, MAX_POST_IMAGES,
+  scriptSummary, provenance, sizesDiffer, buildScriptChoices, MAX_POST_IMAGES, isForumUrl,
 } from '../../renderer/js/eroscripts-post.js';
 import { scriptChoices } from '../../renderer/components/eroscripts-view.js';
 
@@ -48,6 +48,22 @@ describe('2.1 the post, sanitised', () => {
     expect(d.textContent).toContain('🔥');
     expect(d.querySelector('iframe')).toBeNull();
     expect(d.querySelector('a[data-href="https://erosync.net/embed/abc"]')).toBeTruthy();
+  });
+
+  it('the forum\'s pictures since its move (forum #518): the old CDN and the new upload store load without a click; another bucket asks', () => {
+    // As the live forum cooks them on 2026-12-16: protocol-relative.
+    const d = html(sanitizePostHtml(
+      '<img src="//discourse.s3.eu-central-lz-sof-a.cloud.ovh.net/optimized/4X/d/7/d/d7d6_2_690x145.png" width="690" height="145">'
+      + '<img src="//eroscripts-discourse.eroscripts.com/optimized/4X/5/8/1/581c_2_544x500.png">'
+      + '<img src="//other.s3.eu-central-lz-sof-a.cloud.ovh.net/a.png">'));
+    const slots = [...d.querySelectorAll('.es-post__img')];
+    expect(slots.map((s) => [s.dataset.src, s.dataset.forum])).toEqual([
+      ['https://discourse.s3.eu-central-lz-sof-a.cloud.ovh.net/optimized/4X/d/7/d/d7d6_2_690x145.png', '1'],
+      ['https://eroscripts-discourse.eroscripts.com/optimized/4X/5/8/1/581c_2_544x500.png', '1'],
+      ['https://other.s3.eu-central-lz-sof-a.cloud.ovh.net/a.png', '0'],
+    ]);
+    expect(isForumUrl('http://discourse.s3.eu-central-lz-sof-a.cloud.ovh.net/a.png')).toBe(false);
+    expect(isForumUrl('https://discourse.s3.eu-central-lz-sof-a.cloud.ovh.net.evil.example/a.png')).toBe(false);
   });
 
   it('quotes say whose they are; a link preview is one link; at most MAX_POST_IMAGES images', () => {

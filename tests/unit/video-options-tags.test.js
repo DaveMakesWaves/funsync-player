@@ -880,6 +880,84 @@ describe('in the real video options dialog (the contract with stage 2a)', () => 
     expect(overlays()).toHaveLength(0);
     vi.unstubAllGlobals();
   });
+
+  // Test run 2026-12-18 T5: in a tagging queue, a tag typed and not added
+  // was dropped without a word by Next, Previous or Done.
+  describe('a tagging queue with a tag typed and not added (T5)', () => {
+    async function openQueue(queue, tags = ['pov']) {
+      const { DataService } = await import('../../renderer/js/data-service.js');
+      const { openVideoOptionsDialog, _resetVideoOptionsSessionForTests } = await import('../../renderer/components/video-options-dialog.js');
+      _resetVideoOptionsSessionForTests();
+      vi.stubGlobal('requestAnimationFrame', (cb) => { cb(0); return 0; });
+      window.funsync = new Proxy({}, { get: () => vi.fn(async () => null) });
+      const ds = new DataService();
+      ds._cache.settings.library = { ...ds._cache.settings.library, userTags: { [VIDEO]: tags } };
+      ds._initialized = true;
+      const video = { name: 'Scene.mp4', path: VIDEO, funscriptPath: SCRIPT, hasFunscript: true, variants: [], duration: 60 };
+      const host = {
+        settings: ds, getVideo: (p) => (p === VIDEO ? video : null), libraryVideos: () => [video], canQueue: false,
+        formatDuration: () => '1:00', thumbnailUrl: () => null, pathStatus: async () => true, embeddedAxes: () => null,
+        randomVariantOn: () => false, collectionContext: () => ({ sources: [], folderIndex: null, descendantsOf: null }),
+        dataChanged: vi.fn(), categoriesChanged: vi.fn(),
+      };
+      const done = openVideoOptionsDialog(host, video, { section: 'tags', queue });
+      await vi.waitFor(() => expect(document.querySelector('.modal-body.video-options .video-options-tags')).toBeTruthy());
+      const body = document.querySelector('.modal-body.video-options');
+      const input = body.querySelector('.video-options-tags__add-input');
+      const type = (text) => { input.value = text; input.dispatchEvent(new Event('input', { bubbles: true })); };
+      return { ds, done, body, input, type };
+    }
+    afterEach(() => vi.unstubAllGlobals());
+
+    it('Next adds it, then moves on', async () => {
+      const { ds, done, body, type } = await openQueue({ index: 0, total: 2 });
+      type('solo');
+      body.querySelector('.video-options__queue-next').click();
+      expect(await done).toEqual({ kind: 'queue', step: 1 });
+      expect(ds.get('library.userTags')[VIDEO]).toEqual(['pov', 'solo']);
+    });
+
+    it('Previous adds it, then goes back', async () => {
+      const { ds, done, body, type } = await openQueue({ index: 1, total: 3 });
+      type('solo');
+      body.querySelector('.video-options__queue-prev').click();
+      expect(await done).toEqual({ kind: 'queue', step: -1 });
+      expect(ds.get('library.userTags')[VIDEO]).toEqual(['pov', 'solo']);
+    });
+
+    it('Done on the last one adds it, then closes', async () => {
+      const { ds, done, body, type } = await openQueue({ index: 1, total: 2 });
+      type('solo');
+      body.querySelector('.video-options__queue-next').click();
+      expect(await done).toEqual({ kind: 'closed' });
+      expect(ds.get('library.userTags')[VIDEO]).toEqual(['pov', 'solo']);
+    });
+
+    it('a tag it already has, or only spaces, moves on and writes nothing new', async () => {
+      let o = await openQueue({ index: 0, total: 2 });
+      o.type('pov');
+      o.body.querySelector('.video-options__queue-next').click();
+      expect(await o.done).toEqual({ kind: 'queue', step: 1 });
+      expect(o.ds.get('library.userTags')[VIDEO]).toEqual(['pov']);
+      o = await openQueue({ index: 0, total: 2 });
+      o.type('   ');
+      o.body.querySelector('.video-options__queue-next').click();
+      expect(await o.done).toEqual({ kind: 'queue', step: 1 });
+      expect(o.ds.get('library.userTags')[VIDEO]).toEqual(['pov']);
+    });
+
+    it('a tag that is refused keeps the dialog on this video, the reason said and the text kept', async () => {
+      const { ds, body, input, type } = await openQueue({ index: 0, total: 2 });
+      const tooLong = 'x'.repeat(500);
+      type(tooLong);
+      body.querySelector('.video-options__queue-next').click();
+      await settle();
+      expect(overlays()).toHaveLength(1);
+      expect(input.value).toBe(tooLong);
+      expect(body.querySelector('.video-options__live-text').textContent).not.toBe('');
+      expect(ds.get('library.userTags')[VIDEO]).toEqual(['pov']);
+    });
+  });
 });
 
 // followUp3 (2026-11-18, verify-2): after Get tags the Undo beside "Got N tags"

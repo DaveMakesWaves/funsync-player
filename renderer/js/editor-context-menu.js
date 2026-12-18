@@ -23,7 +23,7 @@ let _active = null;
  * @param {object} o
  * @param {number} o.x
  * @param {number} o.y
- * @param {Array<{label: string, disabled?: boolean, hint?: string, onSelect?: Function} | {heading: string}>} o.items
+ * @param {Array<{label: string, disabled?: boolean, hint?: string, checked?: boolean, onSelect?: Function} | {heading: string}>} o.items
  *   a `{ heading }` is a section title over the items after it (no button:
  *   the arrow keys pass it by)
  * @param {string} o.ariaLabel — the menu's accessible name
@@ -55,7 +55,12 @@ export function openContextMenu({ x, y, items, ariaLabel, returnFocus = null, do
     const btn = doc.createElement('button');
     btn.type = 'button';
     btn.className = 'editor-context-menu__item';
-    btn.setAttribute('role', 'menuitem');
+    // `checked` (true / false) makes it one of a set of choices, the current one ticked (the audio visualiser's
+    // styles, 2026-12-15); left out, a plain item as before.
+    if (typeof item.checked === 'boolean') {
+      btn.setAttribute('role', 'menuitemradio');
+      btn.setAttribute('aria-checked', String(item.checked));
+    } else btn.setAttribute('role', 'menuitem');
     btn.tabIndex = -1;
     btn.textContent = item.label;
     if (item.disabled) btn.setAttribute('aria-disabled', 'true');
@@ -152,7 +157,9 @@ export function openContextMenu({ x, y, items, ariaLabel, returnFocus = null, do
   win.addEventListener('resize', onAway);
 
   _active = { el: menu, close };
-  (buttons.find((b) => !b.hasAttribute('aria-disabled')) || buttons[0])?.focus();
+  // A set of choices opens on the current one; otherwise the first that can be chosen.
+  (buttons.find((b) => b.getAttribute('aria-checked') === 'true')
+    || buttons.find((b) => !b.hasAttribute('aria-disabled')) || buttons[0])?.focus();
   return _active;
 }
 

@@ -800,6 +800,36 @@ body::-webkit-scrollbar {
   font-size: 16px; /* 16 px: iOS does not zoom the page on focus */
 }
 .sheet__tag-find-input:focus { border-color: var(--accent); outline: none; }
+/* Device speed (2026-12-10): the share allowed over the top speed, and the note. */
+.sheet__options[data-filter="speedShow"] { margin-top: 10px; }
+.sheet__percent {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-top: 8px;
+  font-size: 14px;
+  color: var(--text-secondary);
+}
+.sheet__percent input {
+  width: 5.5em;
+  min-height: var(--tap-min);
+  padding: 0 10px;
+  background: var(--bg-card);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  color: var(--text-primary);
+  font: inherit;
+  font-size: 16px; /* 16 px: iOS does not zoom the page on focus */
+  text-align: right;
+}
+.sheet__percent input:focus { border-color: var(--accent); outline: none; }
+.sheet__hint {
+  margin: 8px 0 0;
+  font-size: 12px;
+  line-height: 1.4;
+  color: var(--text-dim);
+}
 .sheet__tag-empty {
   margin: 0;
   font-size: 13px;
@@ -1260,6 +1290,56 @@ body::-webkit-scrollbar {
 }
 .player__video-wrap--flat .player__video {
   visibility: hidden;
+}
+/* An audio file (2026-12-15, audio-tile.js): the desktop's visualiser over
+   the black box, in the card's colours (no glow). Taps go through it to the
+   video, so the controls show and hide, and the double-tap skips, as on a
+   video. The spiral fills the box; the other styles sit in its middle. */
+.player__audio-tile {
+  --novideo-bg: #24242c;
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--novideo-bg);
+  overflow: hidden;
+  pointer-events: none;
+}
+:root[data-theme="light"] .player__audio-tile {
+  --novideo-bg: #e4e4e9;
+}
+.player__audio-viz {
+  display: block;
+  width: 88%;
+  height: 46%;
+}
+/* Portrait: the box is about 220 px tall and the control bar (seek row and
+   buttons, ~106 px) covers its lower half, so the middle styles sit in the
+   part above it (test run 2026-12-18 T9: the loudness strip ran under the
+   seek bar and the end time). The spiral fills the box behind both. */
+@media (orientation: portrait) {
+  .player__audio-tile:not(.player__audio-tile--spiral) {
+    box-sizing: border-box;
+    padding-bottom: 108px;
+  }
+}
+.player__audio-tile--spiral .player__audio-viz {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+}
+/* The keep-awake video (keep-awake.js): playing, so the phone keeps its
+   screen on, but out of sight in a corner. */
+.player__keep-awake {
+  position: absolute;
+  right: 0;
+  bottom: 0;
+  width: 2px;
+  height: 2px;
+  opacity: 0.01;
+  pointer-events: none;
 }
 .player__video-wrap--flat,
 .player__video-wrap--flat .pcx {

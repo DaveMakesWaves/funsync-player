@@ -7,6 +7,9 @@
 // copy. What a lifted test asserts is still the observable effect (messages
 // relayed, play() calls, toasts), never the source text.
 import fs from 'node:fs';
+import { afterBackendReady } from '../../../renderer/js/after-backend-ready.js';
+import { limitRawScriptContent } from '../../../renderer/js/device-transform-stack.js';
+import { playCountThreshold } from '../../../renderer/js/resume-position.js';
 
 export const APP_SRC = fs.readFileSync('renderer/js/app.js', 'utf8');
 
@@ -98,7 +101,18 @@ export function liftCtorOptions(className, deps = {}) {
 // `_samplePlayCount` (the play counter, 2026-12-04) rides on the resume tracking.
 const SHARED_GATES = ['_resumeApplies', '_libraryResumeMode', '_samplePlayCount'];
 
+// Imports a lifted method may use that every test gets unless it passes its own:
+// `afterBackendReady` (the start-up registers, 2026-12-08) runs at once against
+// the test's window.funsync mock, which has no backendReady, as before it existed.
+// `limitRawScriptContent` (the Autoblow's range then its output limits,
+// 2026-12-10, es.bucktooth035 #514 / #516) is what `_autoblowUploadContent`
+// bakes into every Autoblow upload; with no range it is the clamp alone.
+// `playCountThreshold` (test run 2026-12-18 T2) is what `_samplePlayCount`
+// counts a play against: 10 s, or most of a shorter video.
+const SHARED_DEPS = { afterBackendReady, limitRawScriptContent, playCountThreshold };
+
 export function liftAppClass(names, deps) {
+  deps = { ...SHARED_DEPS, ...deps };
   const keys = Object.keys(deps);
   const all = [...names];
   for (let grew = true; grew;) {

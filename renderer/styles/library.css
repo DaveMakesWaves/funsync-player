@@ -1261,8 +1261,13 @@
 /* Selection Bar */
 .library__selection-bar {
   display: flex;
+  /* Wraps onto a second row rather than pushing VR Type and Cancel off a
+     narrow window (Tag one by one…, 2026-12-10: 892 px of buttons at the
+     800 px minimum; longer in de / fr / ru). */
+  flex-wrap: wrap;
+  justify-content: flex-end;
   align-items: center;
-  gap: 10px;
+  gap: 6px 10px;
   padding: 8px 16px;
   background: rgba(233, 69, 96, 0.1);
   border-bottom: 1px solid rgba(233, 69, 96, 0.2);
@@ -1274,6 +1279,7 @@
   font-weight: 500;
   color: var(--text-primary);
   margin-right: auto;
+  white-space: nowrap;
 }
 
 .library__selection-action {
@@ -2470,6 +2476,11 @@
 .library__filter[hidden],
 .library__speedfit-hint[hidden] { display: none; }
 .library__filter--wide { grid-column: 1 / -1; }
+/* Under Match status = Scripts only that field filters (test run T1): the
+   video filters are greyed and take no input, their choices kept. */
+.library__filter--na { opacity: 0.45; }
+.library__filter--na select,
+.library__filter--na input { cursor: not-allowed; }
 /* Tags: its title, All / Any and "Manage tags…" on one row. */
 .library__tags-head {
   display: flex;

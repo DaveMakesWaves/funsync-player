@@ -10,6 +10,7 @@
 // a toast for unsupported drops.
 
 import { t } from './i18n.js';
+import { isAppleDoubleName } from './apple-double.js';
 
 // Twin of electron/media-extensions.js MEDIA_EXTS (media-extensions.test.js
 // checks they match): the older formats Convert to play makes playable too.
@@ -58,8 +59,10 @@ export class DragDrop {
 
   async _openNativeDialog() {
     try {
-      const files = await window.funsync.openFileDialog();
-      if (!files || files.length === 0) return;
+      const picked = await window.funsync.openFileDialog();
+      if (!picked || picked.length === 0) return;
+      const files = this._withoutAppleDouble(picked);
+      if (files.length === 0) return;
 
       const ordered = this._videosFirst(files);
       const withScript = this._hasFunscript(ordered);
@@ -211,7 +214,9 @@ export class DragDrop {
     this._dragDepth = 0;
     this._hideOverlay();
 
-    const files = Array.from(e.dataTransfer.files);
+    const dropped = Array.from(e.dataTransfer.files);
+    if (dropped.length === 0) return;
+    const files = this._withoutAppleDouble(dropped);
     if (files.length === 0) return;
 
     let acceptedCount = 0;
@@ -252,6 +257,27 @@ export class DragDrop {
           : t('dropZone.unsupportedFiles', { names: rejectedNames.join(', '), supported: supportedList })
       );
     }
+  }
+
+  /**
+   * The picked or dropped files without macOS `._` metadata files (PR #5,
+   * apple-double.js). Dragging a whole folder's files from an exFAT drive or a
+   * Mac share brings `._Video.mp4` / `._Video.funscript` along: loaded, the
+   * second video replaced the real one and the script failed to parse. They
+   * are left out quietly when anything else came with them; when they were
+   * ALL there was, the user is told why nothing opened.
+   */
+  _withoutAppleDouble(files) {
+    const list = Array.from(files);
+    const kept = list.filter((f) => !isAppleDoubleName(f?.name || ''));
+    const skipped = list.length - kept.length;
+    if (skipped > 0) {
+      console.info(`[DragDrop] Left out ${skipped} macOS metadata file(s) (names starting with "._")`);
+      if (kept.length === 0) {
+        this.onUnsupported?.(t('dropZone.appleDoubleOnly', { name: list[0]?.name || '', count: skipped }));
+      }
+    }
+    return kept;
   }
 
   /**

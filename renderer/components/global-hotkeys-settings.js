@@ -61,6 +61,8 @@ const LABEL_KEYS = {
   orgasm: 'settingsPanel.playback.globalHotkeyOrgasm',
   edge: 'settingsPanel.playback.globalHotkeyEdge',
   stopAll: 'settingsPanel.playback.globalHotkeyStopAll',
+  strokeTop: 'settingsPanel.playback.globalHotkeyStrokeTop',
+  strokeBottom: 'settingsPanel.playback.globalHotkeyStrokeBottom',
 };
 
 export class GlobalHotkeysSettings {

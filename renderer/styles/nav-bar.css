@@ -27,6 +27,16 @@ html.has-wco .nav-bar :is(button, input, select, a, [role="button"], [tabindex])
   -webkit-app-region: no-drag;
 }
 
+/* A menu opened from the bar is not title bar, all of it. Since Chromium 152
+   (Electron 45) children INHERIT the drag region, so the Library dropdown,
+   which hangs below the bar, became window title bar between its options: a
+   press there dragged the window, a double-click maximized it (Windows only;
+   found 2026-12-08 in the Electron 41 -> 45 update, WM_NCHITTEST check in
+   .claude/skills/run-funsync-player/update-test/ut-drive.cjs dragcheck). */
+html.has-wco .nav-bar :is([role="menu"], .nav-bar__library-dropdown) {
+  -webkit-app-region: no-drag;
+}
+
 .nav-bar__item {
   display: flex;
   align-items: center;

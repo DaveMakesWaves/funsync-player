@@ -1050,7 +1050,21 @@ export class ActionGraph {
     ctx.restore();
   }
 
-  _drawConnections(ctx) {
+  /**
+   * Is the visible stretch so dense that a segment averages under
+   * DENSE_PX_PER_SEGMENT pixels? Zoomed out on a long, busy script that is
+   * thousands of segments, each its own two strokes (and a dot), per lane, per
+   * frame: Xai's report (2026-12-04, multi-axis, zoomed out while playing:
+   * "massive slowdown ... the video and sound stops"). Measured 2026-12-10 on
+   * a 20-minute six-axis script at the widest zoom: 16 fps, frames of 375 ms,
+   * the main thread idle (the time is the canvas drawing the strokes).
+   */
+  _isDense(count, area) {
+    const w = area?.w || 0;
+    return w > 0 && count > w / ActionGraph.DENSE_PX_PER_SEGMENT;
+  }
+
+  _drawConnections(ctx, area = this._drawArea()) {
     const actions = this.script.actions;
     if (actions.length < 2) return;
 
@@ -1072,10 +1086,27 @@ export class ActionGraph {
     const tangents = this._splineMode ? this._monotoneTangents(xs, ys) : null;
     const [yLo, yHi] = this._curveYBounds();
 
+    // Zoomed out past a few pixels a segment: the short segments become one
+    // bar per pixel column (lowest to highest point the line reaches there),
+    // coloured by the fastest segment in it and drawn in one fill per colour.
+    // At that density it looks the same and costs a few dozen draws instead
+    // of thousands. A segment wider than DENSE_LONG_PX (a hold, a gap) is
+    // still drawn as itself, curve and all.
+    const dense = this._isDense(sliceLen - 1, area) ? this._denseColumns(area) : null;
+
     // Draw each visible segment
     for (let si = 0; si < sliceLen - 1; si++) {
       const i = first + si;
       const bothSelected = selected.has(i) && selected.has(i + 1);
+      if (dense && Math.abs(xs[si + 1] - xs[si]) < ActionGraph.DENSE_LONG_PX) {
+        const dt = actions[i + 1].at - actions[i].at;
+        const sp = dt > 0 ? Math.abs(actions[i + 1].pos - actions[i].pos) / dt : 0;
+        const code = bothSelected ? ActionGraph._DENSE_SELECTED
+          : ActionGraph.speedMark(sp) === 'fast' ? ActionGraph._DENSE_FAST
+            : ActionGraph._lutIndex(sp) & ~3;            // 64 colours, not 256
+        dense.add(xs[si], ys[si], xs[si + 1], ys[si + 1], code);
+        continue;
+      }
 
       const deltaTime = actions[i + 1].at - actions[i].at;
       const deltaPos = Math.abs(actions[i + 1].pos - actions[i].pos);
@@ -1126,6 +1157,127 @@ export class ActionGraph {
       if (mark === 'slow') ctx.setLineDash?.([6, 5]);
       ctx.stroke(path);
       if (mark === 'slow') ctx.setLineDash?.([]);
+    }
+    if (dense) dense.draw(ctx);
+  }
+
+  /**
+   * The per-pixel-column bars of a dense stretch (_drawConnections). `add`
+   * takes a segment's two ends and its colour code; the line's lowest and
+   * highest y in each column it crosses widen that column's bar (y found
+   * along the segment at the column's edges, so a segment two columns wide
+   * does not paint its full height in both). `draw` fills every column of one
+   * colour as one path: a dark underlay first, like the line's own, then the
+   * colour. A column takes the colour of its fastest segment, and a selected
+   * segment's colour over any speed.
+   */
+  _denseColumns(area) {
+    const x0 = Math.floor(area.x);
+    const cols = Math.max(1, Math.ceil(area.w) + 2);
+    const lo = new Float32Array(cols).fill(Infinity);
+    const hi = new Float32Array(cols).fill(-Infinity);
+    const code = new Int16Array(cols).fill(-1);
+    const colors = this._colors;
+    const graph = this;
+    const lut = () => {
+      ActionGraph.lineSpeedToColor(0);           // builds the table once
+      return ActionGraph._lineColorLUT;
+    };
+    return {
+      add(xa, ya, xb, yb, c) {
+        if (!(Number.isFinite(xa) && Number.isFinite(xb))) return;
+        if (xb < xa) { [xa, xb] = [xb, xa]; [ya, yb] = [yb, ya]; }
+        const c0 = Math.max(0, Math.floor(xa) - x0);
+        const c1 = Math.min(cols - 1, Math.floor(xb) - x0);
+        if (c1 < 0 || c0 >= cols || c1 < c0) return;
+        const span = xb - xa;
+        for (let k = c0; k <= c1; k++) {
+          // The segment's y where it enters and leaves this column.
+          const left = Math.max(xa, x0 + k);
+          const right = Math.min(xb, x0 + k + 1);
+          const yl = span > 0 ? ya + (yb - ya) * ((left - xa) / span) : ya;
+          const yr = span > 0 ? ya + (yb - ya) * ((right - xa) / span) : yb;
+          const a = Math.min(yl, yr); const b = Math.max(yl, yr);
+          if (a < lo[k]) lo[k] = a;
+          if (b > hi[k]) hi[k] = b;
+          if (c > code[k]) code[k] = c;
+        }
+      },
+      draw(ctx) {
+        // Whole-pixel bars (the line is 3 px thick: 1.5 above and below),
+        // so the picture only changes when a bar does: zoomed out that far
+        // the view moves a pixel a few times a second, and in between the
+        // last frame's bars are drawn again as one image (graph._denseCache).
+        const top = new Int16Array(cols);
+        const bottom = new Int16Array(cols);
+        for (let k = 0; k < cols; k++) {
+          if (code[k] < 0) continue;
+          top[k] = Math.floor(lo[k] - 1.5);
+          bottom[k] = Math.max(top[k] + 3, Math.ceil(hi[k] + 1.5));
+        }
+        const dpr = (typeof window !== 'undefined' && window.devicePixelRatio) || 1;
+        const hCss = graph.canvas ? graph.canvas.height / dpr : 0;
+        const c = graph._denseCache;
+        const colorKey = `${colors.selectedLine}|${colors.overSpeed}`;
+        const same = c && c.x0 === x0 && c.cols === cols && c.dpr === dpr && c.hCss === hCss && c.colorKey === colorKey
+          && sameArray(c.code, code) && sameArray(c.top, top) && sameArray(c.bottom, bottom);
+        if (same) {
+          ctx.drawImage(c.canvas, x0 - 2, 0, cols + 4, hCss);
+          return;
+        }
+        // Drawn into an image of its own when the page can make one; else
+        // straight onto the graph (tests, an old engine).
+        let target = ctx;
+        let off = null;
+        if (typeof document !== 'undefined' && hCss > 0) {
+          off = (c && c.canvas) || document.createElement('canvas');
+          off.width = Math.ceil((cols + 4) * dpr);
+          off.height = Math.ceil(hCss * dpr);
+          const octx = off.getContext?.('2d');
+          if (octx && typeof octx.setTransform === 'function') {
+            octx.setTransform(dpr, 0, 0, dpr, -(x0 - 2) * dpr, 0);
+            target = octx;
+          } else {
+            off = null;
+          }
+        }
+        paint(target, top, bottom);
+        if (off) {
+          graph._denseCache = { canvas: off, x0, cols, dpr, hCss, colorKey, code: code.slice(), top, bottom };
+          ctx.drawImage(off, x0 - 2, 0, cols + 4, hCss);
+        } else {
+          graph._denseCache = null;
+        }
+      },
+    };
+
+    function sameArray(a, b) {
+      if (!a || a.length !== b.length) return false;
+      for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return false;
+      return true;
+    }
+
+    function paint(target, top, bottom) {
+      const under = new Path2D();
+      const byCode = new Map();
+      for (let k = 0; k < cols; k++) {
+        if (code[k] < 0) continue;
+        const x = x0 + k;
+        const height = bottom[k] - top[k];
+        under.rect(x - 2, top[k] - 1, 5, height + 2);   // the line's dark edge
+        let p = byCode.get(code[k]);
+        if (!p) { p = new Path2D(); byCode.set(code[k], p); }
+        p.rect(x - 1, top[k], 3, height);              // as wide as the line
+      }
+      target.fillStyle = 'rgba(0, 0, 0, 0.6)';
+      target.fill(under);
+      const table = lut();
+      for (const [cc, p] of [...byCode].sort((a, b) => a[0] - b[0])) {   // faster, then selected, on top
+        target.fillStyle = cc === ActionGraph._DENSE_SELECTED ? colors.selectedLine
+          : cc === ActionGraph._DENSE_FAST ? colors.overSpeed
+            : table[cc];
+        target.fill(p);
+      }
     }
   }
 
@@ -1197,15 +1349,20 @@ export class ActionGraph {
     return [Math.min(a, b), Math.max(a, b)];
   }
 
-  _drawDots(ctx) {
+  _drawDots(ctx, area = this._drawArea()) {
     const actions = this.script.actions;
     const selected = this.script.selectedIndices;
 
     // Viewport culling — only draw visible dots
     const { first, last } = this._visibleRange(actions);
 
+    // Zoomed out so far that the dots only overlap (Xai, 2026-12-04): the
+    // unselected ones are left out; the hovered and selected ones below are
+    // still drawn, and clicking and selecting work as before.
+    const crowded = (area?.w || 0) > 0 && (last - first + 1) > area.w / ActionGraph.DENSE_DOT_PX;
+
     // Draw non-selected dots first
-    for (let i = first; i <= last; i++) {
+    for (let i = crowded ? last + 1 : first; i <= last; i++) {
       if (selected.has(i) || i === this._hoveredIndex) continue;
       const x = this.timeToX(actions[i].at);
       const y = this.posToY(actions[i].pos);
@@ -1233,7 +1390,9 @@ export class ActionGraph {
       ctx.stroke();
     }
 
-    // Draw selected dots on top — only those in visible range
+    // Draw selected dots on top — only those in visible range. (Not batched
+    // into one path when crowded: one fill of thousands of overlapping circles
+    // measured slower than drawing each, 2026-12-10.)
     for (const i of selected) {
       if (i < first || i > last || i >= actions.length) continue;
       const x = this.timeToX(actions[i].at);
@@ -1551,3 +1710,17 @@ export class ActionGraph {
 // Until the editor applies the settings: OFS / roa max 400, kinetics min 33.
 // The max: the fastest any supported toy moves (device-speed-caps.js FASTEST_DEVICE_CAP, 640).
 ActionGraph.speedLimits = { max: 640, min: 33 };
+
+// Zoomed out (Xai, 2026-12-04): under this many pixels a segment on average,
+// the short segments are drawn as one bar per pixel column (_denseColumns) and
+// the unselected dots are left out (they only overlap at that density).
+ActionGraph.DENSE_PX_PER_SEGMENT = 3;
+// In a dense stretch, a segment at least this wide (a hold, a gap) is still
+// drawn as itself, curved when Curves is on.
+ActionGraph.DENSE_LONG_PX = 8;
+// Dots closer than this on average (the dot is about 9 px across): unselected
+// ones are left out; the selected and the hovered one are still drawn.
+ActionGraph.DENSE_DOT_PX = 6;
+// Colour codes in a dense column above the 0-255 speed colours.
+ActionGraph._DENSE_FAST = 999;
+ActionGraph._DENSE_SELECTED = 1000;

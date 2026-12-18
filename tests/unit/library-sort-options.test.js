@@ -13,9 +13,9 @@ function makeLib(sortKey = 'name:asc') {
 }
 
 describe('sort options', () => {
-  it('lists fields, not field x direction combinations (File path and Play count since 2026-12-04, Xai)', () => {
+  it('lists fields, not field x direction combinations (File path and Play count since 2026-12-04, Xai; Added to library and Last updated since 2026-12-10)', () => {
     expect(Library._SORT_OPTIONS.map((o) => o.value))
-      .toEqual(['name', 'filePath', 'dateAdded', 'playCount', 'duration', 'avgSpeed', 'maxSpeed']);
+      .toEqual(['name', 'filePath', 'addedAt', 'updatedAt', 'dateAdded', 'playCount', 'duration', 'avgSpeed', 'maxSpeed']);
   });
 
   it('gives every field a sensible default direction', () => {
@@ -23,7 +23,7 @@ describe('sort options', () => {
     // Newest first for dates and fastest first for speed are what people
     // actually want; A-Z and shortest-first for the rest.
     expect(dirs).toEqual({
-      name: 'asc', filePath: 'asc', dateAdded: 'desc', playCount: 'desc', duration: 'asc', avgSpeed: 'desc', maxSpeed: 'desc',
+      name: 'asc', filePath: 'asc', addedAt: 'desc', updatedAt: 'desc', dateAdded: 'desc', playCount: 'desc', duration: 'asc', avgSpeed: 'desc', maxSpeed: 'desc',
     });
   });
 
@@ -116,6 +116,12 @@ describe('sort picker interaction', () => {
     expect(rowFor(container, 'filePath').querySelector('.library__picker-item-label').textContent).toBe('File Path A-Z');
     expect(rowFor(container, 'playCount').querySelector('.library__picker-item-label').textContent).toBe('Most Played');
     // Unselected rows show their own default direction, not a neutral name.
+    // The first-seen sort (2026-12-10) is "Added to Library"; the file's own
+    // date keeps its v0.12.0 words, "Recently Added" (Dave: "id rather not rename it").
+    expect(rowFor(container, 'addedAt').querySelector('.library__picker-item-label').textContent)
+      .toBe('Added to Library New-Old');
+    expect(rowFor(container, 'updatedAt').querySelector('.library__picker-item-label').textContent)
+      .toBe('Recently Updated');
     expect(rowFor(container, 'dateAdded').querySelector('.library__picker-item-label').textContent)
       .toBe('Recently Added');
   });

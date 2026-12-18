@@ -873,3 +873,35 @@ describe('Locate a script that is not found', () => {
     expect(ds.get('library.manualVariants')).toEqual(variants);
   });
 });
+
+// A tagging queue (Xai, Discord #feature-requests, 2026-12-04; 2026-12-10):
+// the library steps through the selected videos in this dialog, on Tags,
+// with "n of N" and Previous / Next; the last one's Next reads Done.
+describe('the tagging queue', () => {
+  const bar = () => dialogBody().querySelector('.video-options__queue');
+
+  it('no queue: no bar', async () => {
+    await open({ section: 'tags' });
+    expect(bar()).toBeNull();
+    await closeAll();
+  });
+
+  it('shows where you are; Next answers the next step; the first has no Previous', async () => {
+    const { done } = await open({ section: 'tags', queue: { index: 0, total: 3 } });
+    expect(activeSection()).toBe('tags');
+    expect(bar().querySelector('.video-options__queue-where').textContent).toBe('Video 1 of 3');
+    expect(bar().querySelector('.video-options__queue-prev').disabled).toBe(true);
+    bar().querySelector('.video-options__queue-next').click();
+    expect(await done).toEqual({ kind: 'queue', step: 1 });
+  });
+
+  it('Previous answers a step back; the last one\u2019s button is Done and ends it', async () => {
+    let { done } = await open({ section: 'tags', queue: { index: 1, total: 2 } });
+    expect(bar().querySelector('.video-options__queue-next').textContent).toBe('Done');
+    bar().querySelector('.video-options__queue-prev').click();
+    expect(await done).toEqual({ kind: 'queue', step: -1 });
+    ({ done } = await open({ section: 'tags', queue: { index: 1, total: 2 } }));
+    bar().querySelector('.video-options__queue-next').click();
+    expect(await done).toEqual({ kind: 'closed' });
+  });
+});

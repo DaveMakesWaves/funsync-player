@@ -44,6 +44,18 @@ jobs:
       - name: Install Node dependencies
         run: npm ci
 
+      # Since Electron 42 `npm ci` no longer downloads the Electron binary (no
+      # postinstall); the first require('electron') does, which would be in
+      # the middle of the JS tests below, where a network blip reads as a
+      # failed test. Fetch it here, with retries. Best effort: if it still
+      # fails, that first require tries again, as before this step existed.
+      - name: Download the Electron binary
+        continue-on-error: true
+        shell: bash
+        run: |
+          for i in 1 2 3; do npx --no-install install-electron && exit 0; echo "attempt $i failed"; sleep 15; done
+          exit 1
+
       - name: Run JS tests
         run: npx vitest run
 

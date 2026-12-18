@@ -192,3 +192,18 @@ export function makeFinishedEntry(duration, now) {
 export function isFinished(entry) {
   return !!entry?.finished;
 }
+
+/** Seconds of playing that count as a play (app.js `_samplePlayCount`). */
+export const PLAY_COUNT_SECONDS = 10;
+
+/**
+ * How long a video must PLAY in one opening to count as played: 10 s, or for
+ * a video shorter than about 12 s most of it (80 %), so a short clip, a loop
+ * or a short audio file played to the end counts (test run 2026-12-18 T2: a
+ * 7 s clip played through was never counted). Unknown length: 10 s.
+ */
+export function playCountThreshold(duration) {
+  const d = Number(duration);
+  if (!Number.isFinite(d) || d <= 0) return PLAY_COUNT_SECONDS;
+  return Math.min(PLAY_COUNT_SECONDS, d * 0.8);
+}
