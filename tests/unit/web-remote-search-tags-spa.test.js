@@ -46,9 +46,15 @@ function json(body, status = 200) {
 let tagFetches = 0;
 // The desktop's setting as /api/remote/locale says it now (the refresh test flips it).
 let desktopSearchTags = true;
+// ms the desktop takes to answer the setting (the late-paint test slows it).
+let localeDelayMs = 0;
 async function fakeFetch(input) {
   const p = String(input?.url ?? input).replace(/^https?:\/\/[^/]+/, '').split('?')[0];
-  if (p === '/api/remote/locale') return json({ locale: 'en', theme: 'dark', searchTags: desktopSearchTags });
+  if (p === '/api/remote/locale') {
+    const answer = desktopSearchTags;
+    if (localeDelayMs) await new Promise((r) => setTimeout(r, localeDelayMs));
+    return json({ locale: 'en', theme: 'dark', searchTags: answer });
+  }
   if (p === '/locales/en.json') return json(EN);
   if (p === '/api/remote/videos') return json({ videos: structuredClone(VIDEOS) });
   if (p === '/api/remote/sources') return json({ sources: [{ id: 's1', name: 'Library', path: SOURCE }] });
@@ -126,16 +132,50 @@ describe('the phone\u2019s search with "Search also finds tags" on (#486)', () =
     desktopSearchTags = false;
     document.dispatchEvent(new Event('visibilitychange'));
     expect(await waitFor(() => remoteSearchTags() === false)).toBe(true);
-    await sleep(400); // the return's own reload settles
-    expect(titles()).toEqual([]);
+    // The return's own reload settles: waited for, not a fixed 400 ms, which
+    // a loaded machine overran (FLAKY-TESTS #11, 2026-12-18: [] for Charlie
+    // Clip in a full CRLF run).
+    expect(await waitFor(() => titles().length === 0, 8000)).toBe(true);
     desktopSearchTags = true;
     document.dispatchEvent(new Event('visibilitychange'));
     expect(await waitFor(() => remoteSearchTags() === true)).toBe(true);
-    await sleep(400);
+    expect(await waitFor(() => titles().join('|') === 'Charlie Clip', 8000)).toBe(true);
+    await sleep(50);                         // and it stays: no late reload puts the old answer back
     expect(titles()).toEqual(['Charlie Clip']);
     document.getElementById('searchClear').click();
     expect(await waitFor(() => titles().length === 4)).toBe(true);
-  });
+  }, 30000);
+});
+
+// FLAKY-TESTS #11 (2026-12-18, a full CRLF run): back at the front, two
+// redraws race. The library reload's starts at once, reads the search with
+// the OLD setting, then waits out the skeleton's 200 ms; the setting's own
+// redraw lands inside that wait with the new answer, and the old one was
+// painted over it. A newer redraw now wins.
+describe('back at the front, the redraw with the new setting is the one that stays', () => {
+  it('the setting arriving inside the reload’s skeleton wait: its answer is not painted over', async () => {
+    const { remoteSearchTags } = await import('../../backend/web-remote/i18n.js');
+    search('cosplay');
+    expect(await waitFor(() => titles().join('|') === 'Charlie Clip')).toBe(true);
+    desktopSearchTags = false;
+    document.dispatchEvent(new Event('visibilitychange'));
+    expect(await waitFor(() => remoteSearchTags() === false)).toBe(true);
+    expect(await waitFor(() => titles().length === 0, 8000)).toBe(true);
+    await sleep(300);
+    // The desktop answers "on" 60 ms after the return: inside the reload's dwell.
+    desktopSearchTags = true;
+    localeDelayMs = 60;
+    try {
+      document.dispatchEvent(new Event('visibilitychange'));
+      expect(await waitFor(() => remoteSearchTags() === true)).toBe(true);
+      await sleep(500);                      // past every dwell
+      expect(titles()).toEqual(['Charlie Clip']);
+    } finally {
+      localeDelayMs = 0;
+      document.getElementById('searchClear').click();
+      await waitFor(() => titles().length === 4);
+    }
+  }, 30000);
 });
 
 describe('addTagContext', () => {

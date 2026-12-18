@@ -172,7 +172,17 @@ let categories = null;    // cached list from /api/remote/categories
 // the "Gym" collection), matching the desktop's fuzzySearch behaviour.
 // Null when not yet built; rebuilt on refresh.
 let searchContextMap = null;
-let _searchContextLoading = false;
+// The build on its way (shared by every caller), and a count of the times
+// the context was thrown away: a build that started before the last one is
+// stale and is built again rather than kept (FLAKY-TESTS #11, 2026-12-18).
+let _searchContextLoad = null;
+let _searchContextGen = 0;
+
+/** Throw the search context away: rebuilt on the next search. */
+function invalidateSearchContext() {
+  searchContextMap = null;
+  _searchContextGen += 1;
+}
 let currentView = 'list'; // 'list' | 'player' | 'groupings' | 'grouping-detail'
 let currentMode = 'library'; // 'library' | 'collections' | 'playlists' | 'categories'
 let activeSyncClient = null;  // torn down on view change / unload
@@ -489,7 +499,7 @@ function _scheduleDurationRefreshIfNeeded() {
         collections = null;
         playlists = null;
         categories = null;
-        searchContextMap = null;
+        invalidateSearchContext();
         rerenderCurrent();
       }
     } catch { /* transient — the next attempt will retry */ }
@@ -541,28 +551,40 @@ async function ensureFolderIndex() {
  */
 async function ensureSearchContext() {
   if (searchContextMap) return searchContextMap;
-  if (_searchContextLoading) return null;
-  _searchContextLoading = true;
-  try {
-    const [cols, pls, cats] = await Promise.all([
-      loadGrouping('collections'),
-      loadGrouping('playlists'),
-      loadGrouping('categories'),
-    ]);
-    const map = buildContextMapFromGroupings(library, cols, pls, cats);
-    // "Search also finds tags" on the desktop (forum #486): the slice's
-    // labels join the map, as the desktop's index labels join its own.
-    if (remoteSearchTags()) {
-      try {
-        const slice = await loadRemoteTags();
-        addTagContext(map, slice?.videoTags, slice?.tags);
-      } catch { /* no tags this time: names, folders and groupings still match */ }
+  if (_searchContextLoad) return _searchContextLoad;
+  const load = (async () => {
+    // Built again while it was thrown away (or the desktop's "Search also
+    // finds tags" changed) during the build: back at the front, a build
+    // started under the old setting was kept, and the search found nothing
+    // by tag until the page was reloaded.
+    for (let tries = 0; tries < 5; tries++) {
+      const gen = _searchContextGen;
+      const withTags = remoteSearchTags();
+      const [cols, pls, cats] = await Promise.all([
+        loadGrouping('collections'),
+        loadGrouping('playlists'),
+        loadGrouping('categories'),
+      ]);
+      const vids = library || await loadLibrary();
+      const map = buildContextMapFromGroupings(vids, cols, pls, cats);
+      // "Search also finds tags" on the desktop (forum #486): the slice's
+      // labels join the map, as the desktop's index labels join its own.
+      if (withTags) {
+        try {
+          const slice = await loadRemoteTags();
+          addTagContext(map, slice?.videoTags, slice?.tags);
+        } catch { /* no tags this time: names, folders and groupings still match */ }
+      }
+      if (gen !== _searchContextGen || withTags !== remoteSearchTags()) continue;
+      searchContextMap = map;
+      return map;
     }
-    searchContextMap = map;
-    return searchContextMap;
-  } finally {
-    _searchContextLoading = false;
-  }
+    return null;
+  })().finally(() => {
+    if (_searchContextLoad === load) _searchContextLoad = null;
+  });
+  _searchContextLoad = load;
+  return load;
 }
 
 /**
@@ -679,7 +701,14 @@ window.addEventListener('beforeunload', () => {
   }
 });
 
+// The newest renderList call. Two can overlap (back at the front, the
+// library reload's and the search setting's): the older one, which read the
+// list before the setting changed, must not paint over the newer one after
+// its skeleton wait (FLAKY-TESTS #11, 2026-12-18).
+let _listRenderSeq = 0;
+
 async function renderList() {
+  const seq = ++_listRenderSeq;
   toolbarEl.classList.remove('toolbar--hidden');
   contentActionsEl.classList.remove('content-actions--hidden');
   syncControlsUI();
@@ -699,12 +728,15 @@ async function renderList() {
   try {
     videos = await loadLibrary();
   } catch { return; }
+  if (seq !== _listRenderSeq) return;
 
-  const filtered = applyFilters(videos);
-  countEl.textContent = filtered.length ? `${filtered.length}` : '';
   // Dwell once before ANY post-fetch render — empty / no-match / data
   // all share the same calmness contract (§3.4.1a point 6).
   await awaitSkeletonMinDwell();
+  if (seq !== _listRenderSeq) return;
+  // Filtered after the wait, with the search and its setting as they are now.
+  const filtered = applyFilters(videos);
+  countEl.textContent = filtered.length ? `${filtered.length}` : '';
 
   if (videos.length === 0) {
     mainEl.innerHTML = `
@@ -1917,7 +1949,7 @@ async function _pollForRescanResult(prevIds) {
       collections = null;
       playlists = null;
       categories = null;
-      searchContextMap = null;
+      invalidateSearchContext();
       _scheduleDurationRefreshIfNeeded();
       rerenderCurrent();
       return;
@@ -1944,7 +1976,7 @@ refreshBtn.addEventListener('click', () => {
   // search. Without this, a user who refreshes after editing a
   // collection on desktop would still see stale collection-name
   // matches in mobile search.
-  searchContextMap = null;
+  invalidateSearchContext();
   // Reset duration-refresh budget so the user gets a fresh 5-attempt
   // polling window (useful when the backend just finished scanning and
   // the user hits refresh to see durations).
@@ -1974,8 +2006,12 @@ document.addEventListener('visibilitychange', () => {
   if (document.hidden) return;
   refreshRemoteDesktopPrefs().then((searchChanged) => {
     if (!searchChanged) return;
-    searchContextMap = null;
-    if (searchInput && searchInput.value.trim()) rerenderCurrent();
+    invalidateSearchContext();
+    // Redrawn once the context with the new setting is built: redrawn at
+    // once it searched with no context at all, and nothing redrew it after.
+    if (searchInput && searchInput.value.trim()) {
+      ensureSearchContext().then(() => rerenderCurrent()).catch(() => rerenderCurrent());
+    }
   });
 });
 
@@ -1992,7 +2028,7 @@ document.addEventListener('visibilitychange', () => {
     collections = null;
     playlists = null;
     categories = null;
-    searchContextMap = null;
+    invalidateSearchContext();
     reloadRemoteTags();
     rerenderCurrent();
   }
@@ -2144,7 +2180,7 @@ function loadRemoteTags({ force = false, check = false } = {}) {
       if (known && data?.unchanged === true && data.version === known && remoteTags) return remoteTags;
       remoteTagsVersion = typeof data?.version === 'string' && data.version ? data.version : null;
       // A new slice: a search context built with the old labels goes (forum #486).
-      searchContextMap = null;
+      invalidateSearchContext();
       remoteTags = {
         videoTags: isPlainObject(data?.videoTags) ? data.videoTags : {},
         tags: (Array.isArray(data?.tags) ? data.tags : []).filter((tag) => isPlainObject(tag)
